@@ -17,13 +17,17 @@
 - [x] Unit test suites written for `core:common`, `core:security`, `domain`, `conversion:text`, `conversion:office`, `conversion:archive`
 - [x] Static security scan verified: ZERO `GlobalScope`, ZERO `MANAGE_EXTERNAL_STORAGE`, ZERO `INTERNET` permission in MVP, ZERO `TODO`/`FIXME`, ZERO cleartext HTTP
 
-## Pending / Blocked Externally
-- [ ] Full Gradle compile & unit-test run (blocked in VM while `repo.maven.apache.org` returns HTTP 429 — see `ENV-001`)
+## Pending / External Steps
+- [x] Full Gradle compile & unit-test run verified green via GitHub Actions CI run `51550022306` (`docusuite-debug-apk` ~29.4 MB, `unit-test-reports` uploaded)
 - [ ] Physical device & multi-API emulator QA (`ENV-002`)
 - [ ] Pre-release BouncyCastle CVE audit/override for `pdfbox-android:2.0.27.0` (`SEC-001`)
 - [ ] Owner actions: final Play Store package ID, upload keystore, hosted privacy policy URL, store screenshots, Play Console submission
+- [ ] Optional CI polish: upgrade `actions/setup-java@v4` → `v5` when ready (Node 20 deprecation notice)
+
+## Current Build Status
+- **GREEN** — GitHub Actions run [`51550022306`](https://github.com/Meesh95/DocuSuite/actions/runs/51550022306) (commit `c8a784c`) compiled all 23 modules, passed all unit tests, and assembled `app-debug.apk` in `2m51s`.
 
 ## Next Exact Action
-1. Commit all files to Git (`git add -A && git commit`).
-2. Once Maven Central access is available (in Android Studio or CI), run `./gradlew :core:common:test :core:security:test :domain:test :conversion:text:test :conversion:office:test :conversion:archive:test :app:assembleDebug :app:bundleRelease`.
-3. Resolve any minor compiler/import adjustments reported on first full Android Studio sync, then run physical-device QA.
+1. Install `docusuite-debug-apk` on a physical Android device and execute real-device QA across conversions, PDF tools, scanner/OCR, archives, dark mode, and low-storage scenarios.
+2. Remediate `SEC-001` (transitive BouncyCastle dependencies in `pdfbox-android:2.0.27.0`).
+3. Configure final `DOCUSUITE_APP_ID`, release signing keystore (outside Git), hosted privacy policy, and run `:app:bundleRelease` for Play Console Internal Testing.

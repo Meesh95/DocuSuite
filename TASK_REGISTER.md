@@ -29,7 +29,7 @@ Statuses: `NOT_STARTED` | `IN_PROGRESS` | `BLOCKED` | `COMPLETED` | `NEEDS_REVIE
 | T-901 | P9 | `:feature:utilities` (QR/barcode, word counter, diff, file info, EXIF) | T-302 | P1 | COMPLETED | All 6 utilities implemented | Needs Gradle build |
 | T-1001 | P10 | History, starred, search, sort, share, delete, cleanup | T-303 | P0 | COMPLETED | Handles revoked URIs gracefully | Needs Gradle build |
 | T-1101 | P11 | Static security & privacy audit | T-501..T-1001 | P0 | COMPLETED | Zero critical/high static findings; `SEC-001` tracked | `rg` scan clean |
-| T-1201 | P12 | Unit test suite execution & Android build | T-1101 | P0 | BLOCKED | Blocked by `ENV-001` Maven Central HTTP 429 | Pending env |
+| T-1201 | P12 | Unit test suite execution & Android build | T-1101 | P0 | COMPLETED | All 23 modules compile & unit tests pass in CI | GH Actions run `51550022306` |
 | T-1301 | P13 | Monetization-ready `EntitlementProvider` seam (free MVP) | T-202 | P2 | COMPLETED | Clean interface, zero ads in MVP | Code review |
 | T-1401 | P14 | Polish: adaptive icon, splash, onboarding, EN + HI strings, Privacy UI | T-202 | P1 | COMPLETED | Accessible, localized-ready UI | Code review |
 | T-1501 | P15 | Release configs (`debug`/`staging`/`release`), R8 rules, Play Store docs | T-1401 | P0 | COMPLETED | Ready for owner signing & AAB upload | Config review |
