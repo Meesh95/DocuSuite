@@ -171,8 +171,9 @@ class ImageConversionEngine(
             }
 
             val format = toCompressFormat(targetFormat, options.quality)
-            if (options.targetSizeBytes != null && targetFormat != FileFormat.PNG) {
-                compressToTargetSize(working, format, options.targetSizeBytes, outputFile)
+            val targetBytes = options.targetSizeBytes
+            if (targetBytes != null && targetFormat != FileFormat.PNG) {
+                compressToTargetSize(working, format, targetBytes, outputFile)
             } else {
                 FileOutputStream(outputFile).use { out ->
                     val ok = working.compress(format, options.quality.coerceIn(1, 100), out)

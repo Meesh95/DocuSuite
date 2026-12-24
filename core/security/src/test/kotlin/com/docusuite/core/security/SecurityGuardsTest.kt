@@ -61,7 +61,7 @@ class SecurityGuardsTest {
     fun filenameSanitizer_cleansReservedAndIllegalChars() {
         assertEquals("CON_file.pdf", FilenameSanitizer.buildOutputFileName("CON", "PDF"))
         assertEquals("my_doc_v2.png", FilenameSanitizer.buildOutputFileName("my:doc/v2", ".PNG"))
-        assertEquals("report", FilenameSanitizer.stripExtension("/path/report.final.pdf"))
+        assertEquals("report.final", FilenameSanitizer.stripExtension("/path/report.final.pdf"))
         assertEquals("pdf", FilenameSanitizer.extractExtension("/path/report.final.pdf"))
     }
 }
