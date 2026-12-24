@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">DocuSuite</string>
+    <string name="nav_home">होम</string>
+    <string name="nav_tools">टूल्स</string>
+    <string name="nav_files">फ़ाइलें</string>
+    <string name="nav_settings">सेटिंग्स</string>
+</resources>

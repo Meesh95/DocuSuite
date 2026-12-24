@@ -1,0 +1,9 @@
+<resources>
+    <style name="Theme.DocuSuite.Splash" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">#1D4ED8</item>
+        <item name="windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
+        <item name="postSplashScreenTheme">@style/Theme.DocuSuite</item>
+    </style>
+
+    <style name="Theme.DocuSuite" parent="android:Theme.Material.Light.NoActionBar" />
+</resources>

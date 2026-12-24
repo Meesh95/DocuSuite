@@ -1,0 +1,208 @@
+package com.docusuite.app
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import com.docusuite.core.design.components.PrivacyConfirmationDialog
+import com.docusuite.core.design.theme.DocuSuiteTheme
+import com.docusuite.domain.model.UserSettings
+import com.docusuite.domain.repository.SettingsRepository
+import com.docusuite.feature.document.DocumentToolScreen
+import com.docusuite.feature.files.FilesScreen
+import com.docusuite.feature.home.HomeScreen
+import com.docusuite.feature.image.ImageToolScreen
+import com.docusuite.feature.pdf.PdfToolScreen
+import com.docusuite.feature.scanner.ScannerScreen
+import com.docusuite.feature.settings.SettingsScreen
+import com.docusuite.feature.tools.ToolsScreen
+import com.docusuite.feature.utilities.UtilitiesScreen
+import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import javax.inject.Inject
+
+@AndroidEntryPoint
+class MainActivity : ComponentActivity() {
+
+    @Inject lateinit var settingsRepository: SettingsRepository
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        installSplashScreen()
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            val settings by settingsRepository.observeSettings()
+                .collectAsStateWithLifecycle(initialValue = UserSettings())
+
+            DocuSuiteTheme(themeMode = settings.themeMode) {
+                DocuSuiteAppShell(
+                    showOnboarding = !settings.onboardingCompleted,
+                    onDismissOnboarding = {
+                        appScope.launch {
+                            settingsRepository.updateSettings { it.copy(onboardingCompleted = true) }
+                        }
+                    }
+                )
+            }
+        }
+    }
+}
+
+private enum class TopTab(
+    val route: String,
+    val labelRes: Int,
+    val icon: ImageVector
+) {
+    HOME("tab/home", R.string.nav_home, Icons.Rounded.Home),
+    TOOLS("tab/tools", R.string.nav_tools, Icons.Rounded.Build),
+    FILES("tab/files", R.string.nav_files, Icons.Rounded.Folder),
+    SETTINGS("tab/settings", R.string.nav_settings, Icons.Rounded.Settings)
+}
+
+@Composable
+private fun DocuSuiteAppShell(
+    showOnboarding: Boolean,
+    onDismissOnboarding: () -> Unit
+) {
+    val navController = rememberNavController()
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoute = backStackEntry?.destination?.route
+    val showBottomBar = TopTab.entries.any { it.route == currentRoute }
+
+    val navigateTab: (TopTab) -> Unit = { tab ->
+        navController.navigate(tab.route) {
+            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
+
+    Scaffold(
+        modifier = Modifier.fillMaxSize(),
+        bottomBar = {
+            if (showBottomBar) {
+                NavigationBar {
+                    TopTab.entries.forEach { tab ->
+                        val selected = currentRoute == tab.route
+                        NavigationBarItem(
+                            selected = selected,
+                            onClick = { navigateTab(tab) },
+                            icon = { Icon(tab.icon, contentDescription = null) },
+                            label = { Text(stringResource(tab.labelRes)) }
+                        )
+                    }
+                }
+            }
+        }
+    ) { innerPadding ->
+        Box(modifier = Modifier.padding(innerPadding)) {
+            NavHost(
+                navController = navController,
+                startDestination = TopTab.HOME.route
+            ) {
+                composable(TopTab.HOME.route) {
+                    HomeScreen(
+                        onNavigateToRoute = { navController.navigate(it) },
+                        onOpenToolsTab = { navigateTab(TopTab.TOOLS) },
+                        onOpenFilesTab = { navigateTab(TopTab.FILES) }
+                    )
+                }
+                composable(TopTab.TOOLS.route) {
+                    ToolsScreen(onNavigateToRoute = { navController.navigate(it) })
+                }
+                composable(TopTab.FILES.route) { FilesScreen() }
+                composable(TopTab.SETTINGS.route) {
+                    SettingsScreen(appVersionName = BuildConfig.VERSION_NAME)
+                }
+
+                composable(
+                    route = "pdf/{mode}",
+                    arguments = listOf(navArgument("mode") { type = NavType.StringType })
+                ) { entry ->
+                    PdfToolScreen(
+                        modeKey = entry.arguments?.getString("mode") ?: "to_image",
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+                composable(
+                    route = "image/{mode}",
+                    arguments = listOf(navArgument("mode") { type = NavType.StringType })
+                ) { entry ->
+                    ImageToolScreen(
+                        modeKey = entry.arguments?.getString("mode") ?: "convert",
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+                composable(
+                    route = "document/{mode}",
+                    arguments = listOf(navArgument("mode") { type = NavType.StringType })
+                ) { entry ->
+                    DocumentToolScreen(
+                        modeKey = entry.arguments?.getString("mode") ?: "text",
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+                composable(
+                    route = "scanner/{mode}",
+                    arguments = listOf(navArgument("mode") { type = NavType.StringType })
+                ) { entry ->
+                    ScannerScreen(
+                        modeKey = entry.arguments?.getString("mode") ?: "camera",
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+                composable(
+                    route = "utilities/{mode}",
+                    arguments = listOf(navArgument("mode") { type = NavType.StringType })
+                ) { entry ->
+                    UtilitiesScreen(
+                        modeKey = entry.arguments?.getString("mode") ?: "file_info",
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+            }
+        }
+    }
+
+    if (showOnboarding) {
+        PrivacyConfirmationDialog(
+            title = "Welcome to DocuSuite",
+            message = "Convert PDFs and images, merge/split PDFs, extract Office text, inspect archives safely, and scan documents — all locally on your device. No account required, no silent uploads, and no ads.",
+            confirmLabel = "Get Started",
+            dismissLabel = "Skip",
+            onConfirm = onDismissOnboarding,
+            onDismiss = onDismissOnboarding
+        )
+    }
+}
