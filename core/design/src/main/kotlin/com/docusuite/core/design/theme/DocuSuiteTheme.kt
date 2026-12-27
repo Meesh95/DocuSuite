@@ -17,10 +17,10 @@ import androidx.compose.ui.unit.sp
 import com.docusuite.domain.model.ThemeMode
 
 object DocuColors {
-    val PrimaryLight = Color(0xFF1D4ED8)
+    val PrimaryLight = Color(0xFFD96410)
     val OnPrimaryLight = Color(0xFFFFFFFF)
-    val PrimaryContainerLight = Color(0xFFDBEAFE)
-    val OnPrimaryContainerLight = Color(0xFF0B2569)
+    val PrimaryContainerLight = Color(0xFFFFEDD5)
+    val OnPrimaryContainerLight = Color(0xFF7C2D12)
 
     val SecondaryLight = Color(0xFF0F766E)
     val OnSecondaryLight = Color(0xFFFFFFFF)
@@ -38,10 +38,10 @@ object DocuColors {
     val SuccessLight = Color(0xFF15803D)
     val WarningLight = Color(0xFFB45309)
 
-    val PrimaryDark = Color(0xFF93C5FD)
-    val OnPrimaryDark = Color(0xFF0A2260)
-    val PrimaryContainerDark = Color(0xFF1E3A8A)
-    val OnPrimaryContainerDark = Color(0xFFDBEAFE)
+    val PrimaryDark = Color(0xFFFB923C)
+    val OnPrimaryDark = Color(0xFF431407)
+    val PrimaryContainerDark = Color(0xFF7C2D12)
+    val OnPrimaryContainerDark = Color(0xFFFFEDD5)
 
     val SecondaryDark = Color(0xFF5EEAD4)
     val OnSecondaryDark = Color(0xFF042F2E)

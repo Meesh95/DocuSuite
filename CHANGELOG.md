@@ -30,3 +30,14 @@ All notable changes to this project will be documented in this file.
   - **Mirroring & Rotate**: Horizontal mirror (`↔`), vertical flip (`↕`), and 90° rotation matching saved output order.
   - **Resize**: Quick presets (`Original`, `1920w`, `1280w`, `1080w`, `800w`, `640w`) and custom width/height with aspect ratio lock.
   - **Saving**: **Apply & Next** (updates scan page and returns to camera for multi-shot capture) and **Save JPG/PNG/WebP** (exports standalone edited image to Files & History).
+
+## [0.3.0-alpha] — 2026-12-27 (Custom Icon, Microsoft Lens Auto-Crop, Freehand Draw & Minimal Home)
+### Added
+- **Custom Orange App Icon**: Generated adaptive foreground/background gradient + mdpi–xxxhdpi square & round launcher icons + 512×512 Play Store icon (`docs/store-assets/play_store_icon_512.png`). Updated SplashScreen & Material 3 primary accent palette to harmonize with the icon.
+- **Microsoft Lens-Style Auto-Adjust & Freehand Crop (`DocumentGeometry.kt`)**:
+  - Automatic offline document edge detection on capture with 4 large draggable orange corner handles.
+  - Real perspective homography dewarp (`Matrix.setPolyToPoly`) straightening tilted photos on preview & save.
+  - Quick **Auto Adjust**, **Full Page**, and **Preview Straightened Document** actions.
+- **Freehand Editing / Markup (`Draw` tab)**: Pen (Black, Blue, Red, White; Thin/Medium/Thick) and translucent Yellow/Green Highlighter with Undo & Clear — baked pixel-perfectly into saved output.
+- **Simplified Home Screen**: Focused around **2 minimal hero actions** (**Scan / Click Document** and **Pick File & Convert** from phone storage with a dynamic scrollable bottom sheet showing **all supported conversion & action options** for the chosen file) plus a unified **Recent Work** list (scans + files + conversions) directly accessible with one tap.
+- **Smooth UI Transitions**: Fluid fade + slide animations across Navigation Compose routes.

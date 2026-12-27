@@ -614,18 +614,23 @@ fun ScannerScreen(
             initialPreset = enhancement,
             isSaving = isSavingEdit,
             fromImmediateCapture = editorFromCapture,
-            onApplyAndContinue = { options ->
+            onApplyAndContinue = { payload ->
                 isSavingEdit = true
                 scope.launch {
                     val outDir = viewModel.tempFileManager.createJobDir("scan_cap")
+                    val workDir = viewModel.tempFileManager.createJobDir("edit_work_${UUID.randomUUID()}")
                     val editedFile = File(outDir, "edited_${UUID.randomUUID()}.jpg")
                     runCatching {
                         withContext(Dispatchers.IO) {
-                            viewModel.imageEngine.processImageFile(
-                                editingPage.file,
-                                editedFile,
-                                FileFormat.JPG,
-                                options.copy(quality = options.quality.coerceAtLeast(85))
+                            renderEditedPayload(
+                                sourceFile = editingPage.file,
+                                workDir = workDir,
+                                outputFile = editedFile,
+                                outputFormat = FileFormat.JPG,
+                                payload = payload.copy(
+                                    options = payload.options.copy(quality = payload.options.quality.coerceAtLeast(85))
+                                ),
+                                imageEngine = viewModel.imageEngine
                             )
                         }
                     }.onSuccess {
@@ -637,10 +642,11 @@ fun ScannerScreen(
                         runCatching { editedFile.delete() }
                         errorMsg = err.message ?: "Could not apply edits."
                     }
+                    viewModel.tempFileManager.deleteJobDir(workDir.name)
                     isSavingEdit = false
                 }
             },
-            onSaveStandaloneImage = { options, format ->
+            onSaveStandaloneImage = { payload, format ->
                 isSavingEdit = true
                 scope.launch {
                     val jobDir = viewModel.tempFileManager.createJobDir("edit_save_${UUID.randomUUID()}")
@@ -648,11 +654,13 @@ fun ScannerScreen(
                     val startMs = System.currentTimeMillis()
                     runCatching {
                         withContext(Dispatchers.IO) {
-                            viewModel.imageEngine.processImageFile(
-                                editingPage.file,
-                                tmpOut,
-                                format,
-                                options
+                            renderEditedPayload(
+                                sourceFile = editingPage.file,
+                                workDir = jobDir,
+                                outputFile = tmpOut,
+                                outputFormat = format,
+                                payload = payload,
+                                imageEngine = viewModel.imageEngine
                             )
                             val name = FilenameSanitizer.buildOutputFileName(
                                 "${docName}_p${currentEditorIdx + 1}_edited",
@@ -704,6 +712,55 @@ fun ScannerScreen(
             onDismiss = { editorPageIndex = null }
         )
     }
+}
+
+private fun renderEditedPayload(
+    sourceFile: File,
+    workDir: File,
+    outputFile: File,
+    outputFormat: FileFormat,
+    payload: PhotoEditPayload,
+    imageEngine: ImageConversionEngine
+) {
+    val needsGeomStage = payload.cropQuad != null || payload.strokes.isNotEmpty()
+    val stageInput = if (needsGeomStage) {
+        val base = ScannerImageLoader.decodeOrientedBitmap(sourceFile, maxEdgePx = 2400, extraRotationDegrees = 0)
+            ?: throw IllegalStateException("Could not decode image for editing.")
+        var current: Bitmap = base
+        try {
+            if (payload.cropQuad != null) {
+                val warped = DocumentGeometry.warpPerspective(current, payload.cropQuad, maxOutputEdgePx = 2400)
+                if (warped !== current) {
+                    if (current !== base) current.recycle()
+                    current = warped
+                }
+            }
+            if (payload.strokes.isNotEmpty()) {
+                val drawn = DocumentGeometry.applyFreehandStrokes(current, payload.strokes)
+                if (drawn !== current) {
+                    if (current !== base) current.recycle()
+                    current = drawn
+                }
+            }
+            val intermediate = File(workDir, "geom_stage.jpg")
+            java.io.FileOutputStream(intermediate).use { out ->
+                current.compress(Bitmap.CompressFormat.JPEG, 95, out)
+            }
+            intermediate
+        } finally {
+            if (current !== base && !current.isRecycled) current.recycle()
+            if (!base.isRecycled) base.recycle()
+        }
+    } else {
+        sourceFile
+    }
+
+    imageEngine.processImageFile(
+        inputFile = stageInput,
+        outputFile = outputFile,
+        targetFormat = outputFormat,
+        options = payload.options
+    )
 }
 
 @Composable

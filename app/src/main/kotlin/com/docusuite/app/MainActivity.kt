@@ -177,7 +177,21 @@ private fun DocuSuiteAppShell(
         Box(modifier = Modifier.padding(innerPadding)) {
             NavHost(
                 navController = navController,
-                startDestination = TopTab.HOME.route
+                startDestination = TopTab.HOME.route,
+                enterTransition = {
+                    androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(220)) +
+                        androidx.compose.animation.slideInHorizontally(androidx.compose.animation.core.tween(220)) { it / 10 }
+                },
+                exitTransition = {
+                    androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(180))
+                },
+                popEnterTransition = {
+                    androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(220))
+                },
+                popExitTransition = {
+                    androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(180)) +
+                        androidx.compose.animation.slideOutHorizontally(androidx.compose.animation.core.tween(200)) { it / 10 }
+                }
             ) {
                 composable(TopTab.HOME.route) {
                     HomeScreen(
