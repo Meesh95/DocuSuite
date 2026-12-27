@@ -270,7 +270,8 @@ class ImageConversionEngine(
         options.filterPreset != ImageFilterPreset.ORIGINAL ||
             options.brightness != 0f ||
             options.contrast != 1f ||
-            options.saturation != 1f
+            options.saturation != 1f ||
+            options.warmth != 0f
 
     private fun applyColorFilter(src: Bitmap, options: ConversionOptions): Bitmap {
         val cm = ColorMatrix()
@@ -299,11 +300,26 @@ class ImageConversionEngine(
         if (options.contrast != 1f || options.brightness != 0f) {
             cm.postConcat(buildContrastBrightnessMatrix(options.contrast, options.brightness))
         }
+        if (options.warmth != 0f) {
+            cm.postConcat(buildWarmthMatrix(options.warmth.coerceIn(-1f, 1f)))
+        }
         val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { colorFilter = ColorMatrixColorFilter(cm) }
         canvas.drawBitmap(src, 0f, 0f, paint)
         return out
+    }
+
+    private fun buildWarmthMatrix(warmth: Float): ColorMatrix {
+        val shift = warmth * 32f
+        return ColorMatrix(
+            floatArrayOf(
+                1f, 0f, 0f, 0f, shift,
+                0f, 1f, 0f, 0f, shift * 0.25f,
+                0f, 0f, 1f, 0f, -shift,
+                0f, 0f, 0f, 1f, 0f
+            )
+        )
     }
 
     private fun buildContrastBrightnessMatrix(contrast: Float, brightness: Float): ColorMatrix {

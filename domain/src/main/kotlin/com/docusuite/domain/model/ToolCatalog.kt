@@ -47,6 +47,7 @@ object ToolCatalog {
         ToolDescriptor("ocr_extract", "Image to Text (OCR)", "Extract English & Hindi text on-device", ToolCategory.SCANNER, "scanner/ocr", "EN/HI"),
 
         // File Utilities
+        ToolDescriptor("util_reader", "Open & Read Any File", "View PDFs, images, text, Office & ZIP offline", ToolCategory.FILE_UTILITIES, "files/viewer", "New"),
         ToolDescriptor("util_file_info", "File Info & Signature", "Verify true format, MIME & size", ToolCategory.FILE_UTILITIES, "utilities/file_info"),
         ToolDescriptor("util_exif", "Image Metadata", "View and strip EXIF/GPS metadata", ToolCategory.FILE_UTILITIES, "utilities/exif"),
         ToolDescriptor("util_size", "Size Calculator", "Estimate file size & storage units", ToolCategory.FILE_UTILITIES, "utilities/size_calc"),

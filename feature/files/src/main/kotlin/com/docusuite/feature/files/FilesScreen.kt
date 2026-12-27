@@ -224,6 +224,13 @@ fun FilesScreen(
             } else {
                 items(displayedFiles, key = { it.id }) { file ->
                     Card(
+                        onClick = {
+                            if (viewModel.isAccessible(file.sourceUri)) {
+                                onOpenFile(file.sourceUri)
+                            } else {
+                                message = "File URI is no longer accessible or permission was revoked."
+                            }
+                        },
                         modifier = Modifier.fillMaxWidth(),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                     ) {

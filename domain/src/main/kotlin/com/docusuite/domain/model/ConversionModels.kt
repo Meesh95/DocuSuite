@@ -55,6 +55,7 @@ data class ConversionOptions(
     val brightness: Float = 0f,
     val contrast: Float = 1f,
     val saturation: Float = 1f,
+    val warmth: Float = 0f,
     val filterPreset: ImageFilterPreset = ImageFilterPreset.ORIGINAL,
     val stripMetadata: Boolean = true,
     val compressionLevel: CompressionLevel = CompressionLevel.MEDIUM,

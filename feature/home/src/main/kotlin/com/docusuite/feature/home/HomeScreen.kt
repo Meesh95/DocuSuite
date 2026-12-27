@@ -216,6 +216,14 @@ fun HomeScreen(
                             modifier = Modifier.weight(1f)
                         )
                     }
+                    ToolCard(
+                        title = "Open & Read Any File",
+                        subtitle = "PDF, images, text, Word, Excel, PowerPoint & ZIP offline",
+                        icon = Icons.Rounded.FolderOpen,
+                        badge = "Reader",
+                        onClick = { onNavigateToRoute("files/viewer") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             }
 
@@ -267,6 +275,10 @@ fun HomeScreen(
             } else {
                 items(recentFiles, key = { it.id }) { file ->
                     Card(
+                        onClick = {
+                            val encoded = java.net.URLEncoder.encode(file.sourceUri, "UTF-8")
+                            onNavigateToRoute("files/viewer?uri=$encoded")
+                        },
                         modifier = Modifier.fillMaxWidth(),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                     ) {

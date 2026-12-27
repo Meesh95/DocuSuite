@@ -1,5 +1,8 @@
 package com.docusuite.app
 
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -18,7 +21,10 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
@@ -36,6 +42,7 @@ import com.docusuite.core.design.theme.DocuSuiteTheme
 import com.docusuite.domain.model.UserSettings
 import com.docusuite.domain.repository.SettingsRepository
 import com.docusuite.feature.document.DocumentToolScreen
+import com.docusuite.feature.files.FileViewerScreen
 import com.docusuite.feature.files.FilesScreen
 import com.docusuite.feature.home.HomeScreen
 import com.docusuite.feature.image.ImageToolScreen
@@ -49,6 +56,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import java.net.URLDecoder
+import java.net.URLEncoder
 import javax.inject.Inject
 
 @AndroidEntryPoint
@@ -56,10 +65,12 @@ class MainActivity : ComponentActivity() {
 
     @Inject lateinit var settingsRepository: SettingsRepository
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var incomingExternalUri by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
+        incomingExternalUri = extractIncomingUri(intent)
         enableEdgeToEdge()
         setContent {
             val settings by settingsRepository.observeSettings()
@@ -68,6 +79,8 @@ class MainActivity : ComponentActivity() {
             DocuSuiteTheme(themeMode = settings.themeMode) {
                 DocuSuiteAppShell(
                     showOnboarding = !settings.onboardingCompleted,
+                    externalFileUri = incomingExternalUri,
+                    onConsumeExternalFileUri = { incomingExternalUri = null },
                     onDismissOnboarding = {
                         appScope.launch {
                             settingsRepository.updateSettings { it.copy(onboardingCompleted = true) }
@@ -75,6 +88,29 @@ class MainActivity : ComponentActivity() {
                     }
                 )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        extractIncomingUri(intent)?.let { incomingExternalUri = it }
+    }
+
+    private fun extractIncomingUri(intent: Intent?): String? {
+        if (intent == null) return null
+        return when (intent.action) {
+            Intent.ACTION_VIEW -> intent.data?.toString()
+            Intent.ACTION_SEND -> {
+                val streamUri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                }
+                streamUri?.toString()
+            }
+            else -> null
         }
     }
 }
@@ -93,12 +129,24 @@ private enum class TopTab(
 @Composable
 private fun DocuSuiteAppShell(
     showOnboarding: Boolean,
+    externalFileUri: String?,
+    onConsumeExternalFileUri: () -> Unit,
     onDismissOnboarding: () -> Unit
 ) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     val showBottomBar = TopTab.entries.any { it.route == currentRoute }
+
+    LaunchedEffect(externalFileUri) {
+        if (!externalFileUri.isNullOrBlank()) {
+            val encoded = URLEncoder.encode(externalFileUri, "UTF-8")
+            navController.navigate("files/viewer?uri=$encoded") {
+                launchSingleTop = true
+            }
+            onConsumeExternalFileUri()
+        }
+    }
 
     val navigateTab: (TopTab) -> Unit = { tab ->
         navController.navigate(tab.route) {
@@ -141,9 +189,38 @@ private fun DocuSuiteAppShell(
                 composable(TopTab.TOOLS.route) {
                     ToolsScreen(onNavigateToRoute = { navController.navigate(it) })
                 }
-                composable(TopTab.FILES.route) { FilesScreen() }
+                composable(TopTab.FILES.route) {
+                    FilesScreen(
+                        onOpenFile = { uri ->
+                            if (uri.isNullOrBlank()) {
+                                navController.navigate("files/viewer")
+                            } else {
+                                val encoded = URLEncoder.encode(uri, "UTF-8")
+                                navController.navigate("files/viewer?uri=$encoded")
+                            }
+                        }
+                    )
+                }
                 composable(TopTab.SETTINGS.route) {
                     SettingsScreen(appVersionName = BuildConfig.VERSION_NAME)
+                }
+
+                composable(
+                    route = "files/viewer?uri={uri}",
+                    arguments = listOf(
+                        navArgument("uri") {
+                            type = NavType.StringType
+                            nullable = true
+                            defaultValue = null
+                        }
+                    )
+                ) { entry ->
+                    val raw = entry.arguments?.getString("uri")
+                    val decoded = raw?.let { runCatching { URLDecoder.decode(it, "UTF-8") }.getOrDefault(it) }
+                    FileViewerScreen(
+                        initialUri = decoded,
+                        onBack = { navController.popBackStack() }
+                    )
                 }
 
                 composable(

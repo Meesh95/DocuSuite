@@ -100,32 +100,70 @@ object ScannerImageLoader {
      * Approximate Compose ColorFilter preview matching [ImageFilterPreset] so users see
      * enhancement changes before exporting the PDF.
      */
-    fun colorFilterForPreset(preset: ImageFilterPreset): ColorFilter? = when (preset) {
-        ImageFilterPreset.ORIGINAL -> null
-        ImageFilterPreset.GRAYSCALE -> {
-            ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
+    fun colorFilterForPreset(preset: ImageFilterPreset): ColorFilter? =
+        colorFilterForGrading(filterPreset = preset)
+
+    fun colorFilterForGrading(
+        filterPreset: ImageFilterPreset = ImageFilterPreset.ORIGINAL,
+        brightness: Float = 0f,
+        contrast: Float = 1f,
+        saturation: Float = 1f,
+        warmth: Float = 0f
+    ): ColorFilter? {
+        if (filterPreset == ImageFilterPreset.ORIGINAL &&
+            brightness == 0f &&
+            contrast == 1f &&
+            saturation == 1f &&
+            warmth == 0f
+        ) {
+            return null
         }
-        ImageFilterPreset.AUTO_ENHANCE -> {
-            ColorFilter.colorMatrix(contrastBrightness(1.18f, 14f))
+
+        // Compose ColorMatrix.timesAssign(other) applies `other` first, then `this`.
+        var combined = ColorMatrix()
+        fun postConcat(next: ColorMatrix) {
+            val copy = ColorMatrix(next.values)
+            copy.timesAssign(combined)
+            combined = copy
         }
-        ImageFilterPreset.HIGH_CONTRAST -> {
-            val gray = ColorMatrix().apply { setToSaturation(0f) }
-            val result = contrastBrightness(1.65f, -30f)
-            result.timesAssign(gray)
-            ColorFilter.colorMatrix(result)
+
+        when (filterPreset) {
+            ImageFilterPreset.ORIGINAL -> Unit
+            ImageFilterPreset.GRAYSCALE -> postConcat(ColorMatrix().apply { setToSaturation(0f) })
+            ImageFilterPreset.AUTO_ENHANCE -> postConcat(contrastBrightness(1.18f, 14f))
+            ImageFilterPreset.HIGH_CONTRAST -> {
+                postConcat(ColorMatrix().apply { setToSaturation(0f) })
+                postConcat(contrastBrightness(1.65f, -30f))
+            }
+            ImageFilterPreset.BLACK_AND_WHITE -> {
+                postConcat(ColorMatrix().apply { setToSaturation(0f) })
+                postConcat(contrastBrightness(3.2f, -180f))
+            }
+            ImageFilterPreset.COLOR_DOCUMENT -> {
+                postConcat(ColorMatrix().apply { setToSaturation(1.25f) })
+                postConcat(contrastBrightness(1.25f, 18f))
+            }
         }
-        ImageFilterPreset.BLACK_AND_WHITE -> {
-            val gray = ColorMatrix().apply { setToSaturation(0f) }
-            val result = contrastBrightness(3.2f, -180f)
-            result.timesAssign(gray)
-            ColorFilter.colorMatrix(result)
+        if (saturation != 1f) {
+            postConcat(ColorMatrix().apply { setToSaturation(saturation.coerceIn(0f, 3f)) })
         }
-        ImageFilterPreset.COLOR_DOCUMENT -> {
-            val sat = ColorMatrix().apply { setToSaturation(1.25f) }
-            val result = contrastBrightness(1.25f, 18f)
-            result.timesAssign(sat)
-            ColorFilter.colorMatrix(result)
+        if (contrast != 1f || brightness != 0f) {
+            postConcat(contrastBrightness(contrast, brightness))
         }
+        if (warmth != 0f) {
+            val shift = warmth.coerceIn(-1f, 1f) * 32f
+            postConcat(
+                ColorMatrix(
+                    floatArrayOf(
+                        1f, 0f, 0f, 0f, shift,
+                        0f, 1f, 0f, 0f, shift * 0.25f,
+                        0f, 0f, 1f, 0f, -shift,
+                        0f, 0f, 0f, 1f, 0f
+                    )
+                )
+            )
+        }
+        return ColorFilter.colorMatrix(combined)
     }
 
     private fun contrastBrightness(contrast: Float, brightness: Float): ColorMatrix {

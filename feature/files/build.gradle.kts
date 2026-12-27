@@ -21,6 +21,10 @@ android {
 dependencies {
     api(project(":core:design"))
     api(project(":core:file"))
+    implementation(project(":conversion:office"))
+    implementation(project(":conversion:archive"))
+    implementation(project(":conversion:image"))
+    implementation(libs.androidx.exifinterface)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.hilt.navigation.compose)
     implementation(libs.hilt.android)

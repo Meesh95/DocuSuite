@@ -56,6 +56,7 @@ import androidx.compose.material.icons.rounded.FlashOff
 import androidx.compose.material.icons.rounded.FlashOn
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.RotateRight
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -206,6 +207,27 @@ class ScannerViewModel @Inject constructor(
         }
     }
 
+    fun replacePageFile(index: Int, newFile: File) {
+        var oldFile: File? = null
+        _pages.update { list ->
+            if (index !in list.indices) return@update list
+            oldFile = list[index].file
+            list.toMutableList().apply {
+                this[index] = ScannedPage(
+                    id = UUID.randomUUID().toString(),
+                    file = newFile,
+                    rotationDegrees = 0
+                )
+            }
+        }
+        oldFile?.let { file ->
+            if (file.absolutePath != newFile.absolutePath) {
+                ScannerImageLoader.clearCacheForFile(file)
+                runCatching { file.delete() }
+            }
+        }
+    }
+
     fun clearAllPages() {
         val current = _pages.value
         _pages.value = emptyList()
@@ -239,8 +261,11 @@ fun ScannerScreen(
 
     // Start in live camera capture mode for "camera", or review/import mode for "ocr".
     var inCameraMode by remember(modeKey) { mutableStateOf(modeKey == "camera") }
-    var autoPreviewAfterShot by remember { mutableStateOf(false) }
+    var autoEditAfterShot by remember { mutableStateOf(true) }
     var previewPageIndex by remember { mutableStateOf<Int?>(null) }
+    var editorPageIndex by remember { mutableStateOf<Int?>(null) }
+    var editorFromCapture by remember { mutableStateOf(false) }
+    var isSavingEdit by remember { mutableStateOf(false) }
 
     var enhancement by remember { mutableStateOf(ImageFilterPreset.AUTO_ENHANCE) }
     var ocrLanguage by remember { mutableStateOf(OcrLanguage.ENGLISH) }
@@ -324,11 +349,11 @@ fun ScannerScreen(
                 hasCameraPermission = hasCameraPermission,
                 pages = scanPages,
                 colorFilter = activeColorFilter,
-                autoPreviewAfterShot = autoPreviewAfterShot,
+                autoPreviewAfterShot = autoEditAfterShot,
                 errorMsg = errorMsg,
                 onRequestCameraPermission = { permissionLauncher.launch(Manifest.permission.CAMERA) },
                 onImportGallery = { galleryPicker.launch(arrayOf("image/*")) },
-                onToggleAutoPreview = { autoPreviewAfterShot = it },
+                onToggleAutoPreview = { autoEditAfterShot = it },
                 onCreateOutputFile = {
                     File(
                         viewModel.tempFileManager.createJobDir("scan_cap"),
@@ -339,8 +364,9 @@ fun ScannerScreen(
                     val newIdx = viewModel.addPage(file)
                     errorMsg = null
                     statusMsg = "Captured page ${newIdx + 1}."
-                    if (autoPreviewAfterShot) {
-                        previewPageIndex = newIdx
+                    if (autoEditAfterShot) {
+                        editorFromCapture = true
+                        editorPageIndex = newIdx
                     }
                 },
                 onCaptureError = { errorMsg = it },
@@ -377,6 +403,10 @@ fun ScannerScreen(
                 },
                 onPickGallery = { galleryPicker.launch(arrayOf("image/*")) },
                 onOpenPreview = { idx -> previewPageIndex = idx },
+                onEditPage = { idx ->
+                    editorFromCapture = false
+                    editorPageIndex = idx
+                },
                 onRotatePage = { idx -> viewModel.rotatePage(idx) },
                 onMovePage = { from, to -> viewModel.movePage(from, to) },
                 onDeletePage = { idx -> viewModel.removePage(idx) },
@@ -556,6 +586,11 @@ fun ScannerScreen(
             initialIndex = currentPreviewIdx,
             colorFilter = activeColorFilter,
             onNavigateIndex = { previewPageIndex = it },
+            onEdit = { idx ->
+                previewPageIndex = null
+                editorFromCapture = false
+                editorPageIndex = idx
+            },
             onRotate = { idx -> viewModel.rotatePage(idx) },
             onDelete = { idx ->
                 viewModel.removePage(idx)
@@ -567,6 +602,106 @@ fun ScannerScreen(
                 }
             },
             onDismiss = { previewPageIndex = null }
+        )
+    }
+
+    val currentEditorIdx = editorPageIndex
+    if (currentEditorIdx != null && currentEditorIdx in scanPages.indices) {
+        val editingPage = scanPages[currentEditorIdx]
+        PhotoEditorDialog(
+            page = editingPage,
+            pageNumber = currentEditorIdx + 1,
+            initialPreset = enhancement,
+            isSaving = isSavingEdit,
+            fromImmediateCapture = editorFromCapture,
+            onApplyAndContinue = { options ->
+                isSavingEdit = true
+                scope.launch {
+                    val outDir = viewModel.tempFileManager.createJobDir("scan_cap")
+                    val editedFile = File(outDir, "edited_${UUID.randomUUID()}.jpg")
+                    runCatching {
+                        withContext(Dispatchers.IO) {
+                            viewModel.imageEngine.processImageFile(
+                                editingPage.file,
+                                editedFile,
+                                FileFormat.JPG,
+                                options.copy(quality = options.quality.coerceAtLeast(85))
+                            )
+                        }
+                    }.onSuccess {
+                        viewModel.replacePageFile(currentEditorIdx, editedFile)
+                        statusMsg = "Saved edits to Page ${currentEditorIdx + 1}."
+                        errorMsg = null
+                        editorPageIndex = null
+                    }.onFailure { err ->
+                        runCatching { editedFile.delete() }
+                        errorMsg = err.message ?: "Could not apply edits."
+                    }
+                    isSavingEdit = false
+                }
+            },
+            onSaveStandaloneImage = { options, format ->
+                isSavingEdit = true
+                scope.launch {
+                    val jobDir = viewModel.tempFileManager.createJobDir("edit_save_${UUID.randomUUID()}")
+                    val tmpOut = File(jobDir, "out.${format.extension}")
+                    val startMs = System.currentTimeMillis()
+                    runCatching {
+                        withContext(Dispatchers.IO) {
+                            viewModel.imageEngine.processImageFile(
+                                editingPage.file,
+                                tmpOut,
+                                format,
+                                options
+                            )
+                            val name = FilenameSanitizer.buildOutputFileName(
+                                "${docName}_p${currentEditorIdx + 1}_edited",
+                                format.extension
+                            )
+                            viewModel.outputSaver.saveFile(tmpOut, name, format.mimeType)
+                        }
+                    }.onSuccess { saved ->
+                        val now = System.currentTimeMillis()
+                        viewModel.fileRepository.upsertFile(
+                            DocumentFile(
+                                displayName = saved.fileName,
+                                mimeType = saved.mimeType,
+                                extension = format.extension,
+                                fileSize = saved.sizeBytes,
+                                sourceUri = saved.uri,
+                                createdAt = now,
+                                modifiedAt = now,
+                                category = FileCategory.IMAGE
+                            )
+                        )
+                        viewModel.historyRepository.insert(
+                            ConversionHistoryItem(
+                                sourceFileName = "Scan Page ${currentEditorIdx + 1}",
+                                sourceFormat = "SCAN",
+                                targetFormat = format.displayName,
+                                outputUri = saved.uri,
+                                outputFileName = saved.fileName,
+                                outputSizeBytes = saved.sizeBytes,
+                                status = ConversionStatus.SUCCESS,
+                                durationMs = (now - startMs).coerceAtLeast(0L),
+                                createdAt = now
+                            )
+                        )
+                        statusMsg = "Saved image ${saved.fileName} (${Formatters.formatBytes(saved.sizeBytes)})."
+                        errorMsg = null
+                    }.onFailure { err ->
+                        errorMsg = err.message ?: "Could not save edited image."
+                    }
+                    viewModel.tempFileManager.deleteJobDir(jobDir.name)
+                    isSavingEdit = false
+                }
+            },
+            onDeleteOrRetake = {
+                viewModel.removePage(currentEditorIdx)
+                editorPageIndex = null
+                statusMsg = "Removed page — capture again when ready."
+            },
+            onDismiss = { editorPageIndex = null }
         )
     }
 }
@@ -749,7 +884,7 @@ private fun CameraCaptureView(
                         onClick = { onToggleAutoPreview(!autoPreviewAfterShot) },
                         label = {
                             Text(
-                                text = "Preview shot",
+                                text = "Edit shot",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (autoPreviewAfterShot) Color.Black else Color.White
                             )
@@ -980,6 +1115,7 @@ private fun ReviewAndExportView(
     onScanMoreCamera: () -> Unit,
     onPickGallery: () -> Unit,
     onOpenPreview: (Int) -> Unit,
+    onEditPage: (Int) -> Unit,
     onRotatePage: (Int) -> Unit,
     onMovePage: (Int, Int) -> Unit,
     onDeletePage: (Int) -> Unit,
@@ -1049,6 +1185,7 @@ private fun ReviewAndExportView(
                             totalPages = pages.size,
                             colorFilter = colorFilter,
                             onPreview = { onOpenPreview(idx) },
+                            onEdit = { onEditPage(idx) },
                             onRotate = { onRotatePage(idx) },
                             onMoveLeft = if (idx > 0) ({ onMovePage(idx, idx - 1) }) else null,
                             onMoveRight = if (idx < pages.lastIndex) ({ onMovePage(idx, idx + 1) }) else null,
@@ -1163,6 +1300,7 @@ private fun ScannedPageGridCard(
     totalPages: Int,
     colorFilter: ColorFilter?,
     onPreview: () -> Unit,
+    onEdit: () -> Unit,
     onRotate: () -> Unit,
     onMoveLeft: (() -> Unit)?,
     onMoveRight: (() -> Unit)?,
@@ -1217,16 +1355,19 @@ private fun ScannedPageGridCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onRotate, modifier = Modifier.size(36.dp)) {
+                IconButton(onClick = onEdit, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Rounded.Tune, contentDescription = "Edit page", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                }
+                IconButton(onClick = onRotate, modifier = Modifier.size(34.dp)) {
                     Icon(Icons.Rounded.RotateRight, contentDescription = "Rotate page", modifier = Modifier.size(18.dp))
                 }
-                IconButton(enabled = onMoveLeft != null, onClick = { onMoveLeft?.invoke() }, modifier = Modifier.size(36.dp)) {
+                IconButton(enabled = onMoveLeft != null, onClick = { onMoveLeft?.invoke() }, modifier = Modifier.size(34.dp)) {
                     Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Move earlier", modifier = Modifier.size(18.dp))
                 }
-                IconButton(enabled = onMoveRight != null, onClick = { onMoveRight?.invoke() }, modifier = Modifier.size(36.dp)) {
+                IconButton(enabled = onMoveRight != null, onClick = { onMoveRight?.invoke() }, modifier = Modifier.size(34.dp)) {
                     Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = "Move later", modifier = Modifier.size(18.dp))
                 }
-                IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
+                IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
                     Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete page", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
                 }
             }
@@ -1240,6 +1381,7 @@ private fun FullScreenPagePreviewDialog(
     initialIndex: Int,
     colorFilter: ColorFilter?,
     onNavigateIndex: (Int) -> Unit,
+    onEdit: (Int) -> Unit,
     onRotate: (Int) -> Unit,
     onDelete: (Int) -> Unit,
     onDismiss: () -> Unit
@@ -1311,6 +1453,11 @@ private fun FullScreenPagePreviewDialog(
                         contentDescription = "Previous page",
                         tint = if (safeIndex > 0) Color.White else Color.Gray
                     )
+                }
+                TextButton(onClick = { onEdit(safeIndex) }) {
+                    Icon(Icons.Rounded.Tune, contentDescription = null, tint = Color(0xFF93C5FD))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Edit", color = Color(0xFF93C5FD))
                 }
                 TextButton(onClick = { onRotate(safeIndex) }) {
                     Icon(Icons.Rounded.RotateRight, contentDescription = null, tint = Color.White)
