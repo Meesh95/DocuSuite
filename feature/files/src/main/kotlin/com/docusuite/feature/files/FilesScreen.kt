@@ -103,6 +103,7 @@ class FilesViewModel @Inject constructor(
 
 @Composable
 fun FilesScreen(
+    onOpenFile: (String?) -> Unit = {},
     viewModel: FilesViewModel = hiltViewModel()
 ) {
     val context = LocalContext.current
@@ -128,7 +129,18 @@ fun FilesScreen(
         verticalArrangement = Arrangement.spacedBy(DocuSpacing.md)
     ) {
         item {
-            Text("Files & History", style = MaterialTheme.typography.headlineSmall)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("Files & History", style = MaterialTheme.typography.headlineSmall)
+                androidx.compose.material3.OutlinedButton(onClick = { onOpenFile(null) }) {
+                    Icon(Icons.Rounded.FolderOpen, contentDescription = null)
+                    Spacer(modifier = Modifier.padding(horizontal = DocuSpacing.xs))
+                    Text("Open File")
+                }
+            }
         }
 
         item {

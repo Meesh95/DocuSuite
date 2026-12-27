@@ -112,7 +112,7 @@ fun PhotoEditorDialog(
 
     val previewBitmap by produceState<Bitmap?>(initialValue = null, key1 = page.id, key2 = page.file.lastModified()) {
         value = withContext(Dispatchers.IO) {
-            ScannerImageLoader.loadPreview(page.file, extraRotationDegrees = 0, maxEdgePx = 1280)
+            ScannerImageLoader.loadPreview(page.file, rotationDegrees = 0, maxEdgePx = 1280)
         }
     }
 
