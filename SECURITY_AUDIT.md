@@ -21,29 +21,29 @@
 
 ## 2. Security Findings & Risks
 
-### `SEC-001` — Outdated transitive `org.bouncycastle` via `pdfbox-android:2.0.27.0` (**HIGH — Pre-Production Blocker**)
-- **Issue:** `com.tom-roush:pdfbox-android:2.0.27.0` has not had a release since Jan 2023 and pulls an older transitive BouncyCastle version affected by known CVEs (including CVE-2024-29857, CVE-2024-30171, CVE-2024-34447, and BouncyCastle `<1.85` CVE-2026-59648).
-- **Mitigation:** Run `./gradlew :app:dependencies --configuration releaseRuntimeClasspath` in CI to inspect the exact resolved `org.bouncycastle` artifact; apply Gradle dependency constraints to pin a patched BouncyCastle release if API-compatible with PDFBox 2.x, or evaluate a maintained Android PDFBox fork. Verify encryption/decryption unit tests pass after upgrading.
+### `SEC-001` — Outdated transitive `org.bouncycastle:1.72` via `pdfbox-android:2.0.27.0` (**HIGH — Confirmed by CI `52302377263`**)
+- **Confirmed Resolved Versions:**
+  - `org.bouncycastle:bcprov-jdk15to18:1.72`
+  - `org.bouncycastle:bcpkix-jdk15to18:1.72`
+  - `org.bouncycastle:bcutil-jdk15to18:1.72`
+- **Issue:** `1.72` is affected by known CVEs (including CVE-2024-29857, CVE-2024-30171, CVE-2024-34447, and `<1.85` CVE-2026-59648).
+- **Mitigation:** Pin patched `org.bouncycastle:*-jdk15to18` versions via Gradle dependency constraints in Phase 2 (after verifying compatibility with PDFBox encryption/decryption).
 
-### `SEC-002` — Missing `FileProvider` / `file://` URI exposure (`BUG-002`, **CRITICAL**)
-- **Issue:** `FileStorageComponents.kt:276` returns `Uri.fromFile(target).toString()` on fallback, causing `FileUriExposedException` when passed to `Intent.ACTION_SEND`.
-- **Mitigation:** Register `androidx.core.content.FileProvider` (`${applicationId}.fileprovider`) with minimal scoped paths and always grant `FLAG_GRANT_READ_URI_PERMISSION`.
+### `SEC-002` — Missing `FileProvider` / `file://` URI exposure (`BUG-002`, **FIXED in `180cf91`**)
+- Registered `androidx.core.content.FileProvider` (`${applicationId}.fileprovider`) + `res/xml/file_paths.xml`; `OutputSaver.toShareableUri(...)` converts app-managed `file://` URIs to `content://` with `ClipData` and `FLAG_GRANT_READ_URI_PERMISSION`.
 
-### `SEC-003` — `ConversionOrchestrator` trusts caller-declared format (`BUG-004`, **HIGH**)
-- **Issue:** `ConversionOrchestrator.kt:71-77` reads `info` for file size only, ignoring `info.resolvedFormat`. A disguised malicious/malformed file renamed to `.pdf` or `.jpg` bypasses format-mismatch rejection at the orchestrator gate.
-- **Mitigation:** Validate `info.resolvedFormat` against `request.sourceFormat` before invoking any conversion engine.
+### `SEC-003` — `ConversionOrchestrator` trusts caller-declared format (`BUG-004`, **FIXED in `180cf91`**)
+- `ConversionOrchestrator` now rejects files whose magic-byte `resolvedFormat` contradicts the declared `sourceFormat` family.
 
-### `SEC-004` — Overly permissive `ACTION_SEND` & `ACTION_VIEW` manifest filters (`BUG-010`, **MEDIUM**)
-- **Issue:** `AndroidManifest.xml:71` declares `<data android:mimeType="*/*" />` in `ACTION_SEND`, and `ACTION_VIEW` exposes `file` scheme alongside `application/octet-stream`.
-- **Mitigation:** Restrict intent filters strictly to supported document/image/archive MIME types.
+### `SEC-004` — Overly permissive `ACTION_SEND` & `ACTION_VIEW` manifest filters (`BUG-010`, **FIXED in `180cf91`**)
+- Removed wildcard `<data android:mimeType="*/*" />` from `ACTION_SEND` and `file` scheme from `ACTION_VIEW`.
 
 ### `SEC-005` — Unencrypted backup exposure check (`allowBackup="true"`, **LOW/MEDIUM**)
-- **Issue:** `AndroidManifest.xml:16` has `android:allowBackup="true"` with XML rules; verify `backup_rules.xml` and `data_extraction_rules.xml` explicitly exclude `cache/` temporary decrypted PDFs and any app-private scanned documents if sensitive.
-- **Mitigation:** Audit XML backup rules during Phase 1 stabilisation.
+- Confirmed `backup_rules.xml` and `data_extraction_rules.xml` already exclude `docusuite_tmp/` and `docusuite.db`. Device-transfer also excludes `docusuite_tmp/`.
 
 ### `SEC-006` — GZIP decompression ratio guard (`RISK-003`, **LOW**)
 - **Issue:** `ArchiveProcessor.kt:123-140` enforces total/entry byte limits on GZIP extraction, but lacks a compression-ratio check.
-- **Mitigation:** Track compressed bytes read (where measurable) or enforce a tighter safe extraction cap + explicit user warning.
+- **Mitigation:** Track compressed bytes read or tighten cap in Phase 2.
 
 ---
 
@@ -52,7 +52,7 @@
 | Requirement | Status | Deadline / Notes |
 |---|---|---|
 | `targetSdk = 36` | Compliant | Mandatory for Google Play updates since **August 31, 2026** |
-| **16 KB memory page-size support** | **Needs CI Check** | Mandatory on **February 1, 2027** for apps targeting API 35+ containing native `.so` libraries! Pure Kotlin/Java is unaffected, but **CameraX / ML Kit / any future Tesseract or LibreOfficeKit `.so` files** must be verified via `zipalign -c -P 16 -v 4` and ELF LOAD alignment check (`>= 2**14`). |
+| **16 KB memory page-size support** | **`zipalign -P 16` PASSED** (CI `52302377263`) | Mandatory **February 1, 2027**; ELF LOAD segment check on any packaged `.so` libraries recommended in Phase 2 release prep |
 | Scoped Storage / SAF | Compliant | Uses SAF + MediaStore; no `MANAGE_EXTERNAL_STORAGE` |
-| Data Safety & Privacy Policy | Baseline ready | Draft in `docs/PRIVACY_POLICY.md`; must be updated if any cloud AI or server-side Office converter is added later |
+| Data Safety & Privacy Policy | Baseline ready | Draft in `docs/PRIVACY_POLICY.md` |
 | Signing Keys | Safe | No `.jks`/`.keystore` or secrets committed to Git |

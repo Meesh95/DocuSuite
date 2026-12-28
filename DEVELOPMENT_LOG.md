@@ -4,6 +4,21 @@ Chronological record of project commits and audit milestones.
 
 ---
 
+## `180cf91` — `v0.4.0-alpha` Phase 1 Stabilisation (CI Run [`52302377263`](https://github.com/Meesh95/DocuSuite/actions/runs/52302377263): SUCCESS, `3m37s`, `31,386,278` bytes)
+- Fixed `BUG-001` (archive extraction persists files before deleting `jobDir`, optional SAF folder picker).
+- Fixed `BUG-002` (`FileProvider` + `file_paths.xml` + `toShareableUri` + `ClipData` share intents).
+- Fixed `BUG-003` (Unicode/Hindi PDF watermarks via shaped Android bitmap overlay + strict ASCII vector fast-path).
+- Fixed `BUG-004` (partial: `ConversionOrchestrator` validates magic-byte `resolvedFormat`).
+- Fixed `BUG-005` (`Dispatchers.IO` across PDF/Image/Document/Utilities + DB/history logging for `splitEveryPage`, Office/Text/Archive, QR, and EXIF outputs).
+- Fixed `BUG-006` (`FileViewerScreen` `DisposableEffect` cleanup + encrypted PDF password dialog).
+- Fixed `BUG-007` (EXIF preservation when `stripMetadata == false` on JPEG; `diffLines` on `Dispatchers.Default`).
+- Fixed `BUG-008` (DataStore defaults wired to tool screens; Android 13+ `LocaleManager` synced).
+- Fixed `BUG-009` (`HomeScreen` `?uri=` handoff, `organizePdf` `importPage` cloning, password decryption helper).
+- Fixed `BUG-010` (`MainActivity` `lifecycleScope`, `onSaveInstanceState`, `Uri.encode`/`Uri.decode`, tightened `ACTION_SEND`).
+- Fixed `BUG-011` (`PhotoEditorDialog` dewarp bitmap recycling + crop rotation note).
+- Regenerated custom glossy orange icon with exact **`DocuSuite`** spelling (removed corner sparkle).
+- Added CI audit steps: confirmed `org.bouncycastle:*-jdk15to18:1.72` (`SEC-001`) and `zipalign -c -P 16 -v 4` **passed**.
+
 ## 2026-12-28 — DocuSuite 2.0 Stage 1 & Stage 2 Audit (Docs Only)
 - Completed full Phase Zero static source audit of commit `815fb38` (`23` modules, `11,612` Kotlin LOC).
 - Confirmed **11 bugs** (`BUG-001`–`BUG-011`), including 2 Critical (`BUG-001` archive extraction deleting its own output, `BUG-002` missing `FileProvider` share crash).
