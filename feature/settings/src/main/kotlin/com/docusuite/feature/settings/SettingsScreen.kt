@@ -131,14 +131,37 @@ fun SettingsScreen(
                     Text("Language (Localization Ready)", style = MaterialTheme.typography.titleSmall)
                     Spacer(modifier = Modifier.height(DocuSpacing.xs))
                     Row(horizontalArrangement = Arrangement.spacedBy(DocuSpacing.sm)) {
+                        val ctx = androidx.compose.ui.platform.LocalContext.current
                         FilterChip(
                             selected = settings.applicationLanguage == "en",
-                            onClick = { viewModel.setLanguage("en") },
+                            onClick = {
+                                if (settings.applicationLanguage != "en") {
+                                    viewModel.setLanguage("en")
+                                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                                        ctx.getSystemService(android.app.LocaleManager::class.java)?.let { lm ->
+                                            val desired = android.os.LocaleList.forLanguageTags("en")
+                                            if (lm.applicationLocales != desired) lm.applicationLocales = desired
+                                        }
+                                    }
+                                    statusMsg = "Language updated to English."
+                                }
+                            },
                             label = { Text("English") }
                         )
                         FilterChip(
                             selected = settings.applicationLanguage == "hi",
-                            onClick = { viewModel.setLanguage("hi") },
+                            onClick = {
+                                if (settings.applicationLanguage != "hi") {
+                                    viewModel.setLanguage("hi")
+                                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                                        ctx.getSystemService(android.app.LocaleManager::class.java)?.let { lm ->
+                                            val desired = android.os.LocaleList.forLanguageTags("hi")
+                                            if (lm.applicationLocales != desired) lm.applicationLocales = desired
+                                        }
+                                    }
+                                    statusMsg = "भाषा हिन्दी में बदल दी गई है।"
+                                }
+                            },
                             label = { Text("हिन्दी (Hindi)") }
                         )
                     }

@@ -188,6 +188,8 @@ fun HomeScreen(
     onNavigateToRoute: (String) -> Unit,
     onOpenToolsTab: () -> Unit,
     onOpenFilesTab: () -> Unit,
+    externalSuccessMessage: String? = null,
+    onDismissExternalSuccess: () -> Unit = {},
     viewModel: HomeViewModel = hiltViewModel()
 ) {
     val context = LocalContext.current
@@ -206,12 +208,7 @@ fun HomeScreen(
     // Pick ANY file from internal storage and present all genuinely supported conversion/action options!
     val pickAndConvertLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
-            }
+            viewModel.fileInspector.takePersistableReadPermission(uri)
             scope.launch {
                 runCatching { viewModel.fileInspector.inspect(uri.toString()) }
                     .onSuccess {
@@ -281,6 +278,16 @@ fun HomeScreen(
                         )
                     }
                 }
+            }
+        }
+
+        if (!externalSuccessMessage.isNullOrBlank()) {
+            item {
+                StatusBanner(
+                    message = externalSuccessMessage,
+                    isSuccess = true,
+                    onDismiss = onDismissExternalSuccess
+                )
             }
         }
 

@@ -86,6 +86,7 @@ fun DocumentToolScreen(
     modeKey: String,
     initialUri: String? = null,
     onBack: () -> Unit,
+    onTaskCompleted: (String) -> Unit = {},
     viewModel: DocumentToolViewModel = hiltViewModel()
 ) {
     val scope = rememberCoroutineScope()
@@ -101,11 +102,13 @@ fun DocumentToolScreen(
 
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
         if (tree != null) {
+            viewModel.fileInspector.takePersistableReadWritePermission(tree)
             destinationTreeUri = tree.toString()
         }
     }
 
     suspend fun inspectSelected(uri: Uri) {
+        viewModel.fileInspector.takePersistableReadPermission(uri)
         val info = runCatching { withContext(Dispatchers.IO) { viewModel.fileInspector.inspect(uri.toString()) } }.getOrNull()
         selectedName = info?.displayName ?: "document"
         archiveEntries = emptyList()
@@ -416,6 +419,9 @@ fun DocumentToolScreen(
                                 }
                                 statusMsg = resultMsg
                                 previewText = resultPreview
+                                if (resultPreview == null) {
+                                    onTaskCompleted(resultMsg)
+                                }
                             } catch (ae: AppException) {
                                 errorMsg = ae.error.userMessage
                             } catch (t: Throwable) {

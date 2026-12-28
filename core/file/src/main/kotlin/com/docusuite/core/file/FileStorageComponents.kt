@@ -1,10 +1,14 @@
 package com.docusuite.core.file
 
 import android.content.ContentResolver
+import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.os.StatFs
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
 import androidx.documentfile.provider.DocumentFile
@@ -38,40 +42,64 @@ data class InspectedFile(
  */
 class SafFileInspector(private val context: Context) {
 
+    fun takePersistableReadPermission(uri: Uri) {
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        }
+    }
+
+    fun takePersistableReadWritePermission(uri: Uri) {
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+        }
+    }
+
     fun isUriAccessible(uriString: String): Boolean = runCatching {
         val uri = Uri.parse(uriString)
-        context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { true } ?: false
+        context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { true }
+            ?: (context.contentResolver.openInputStream(uri)?.use { true } ?: false)
     }.getOrDefault(false)
 
     suspend fun inspect(uriString: String): InspectedFile = withContext(Dispatchers.IO) {
         val uri = Uri.parse(uriString)
         val resolver = context.contentResolver
 
-        var displayName = "document"
+        var displayName = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "document"
         var sizeBytes = -1L
 
+        // Some OEM/third-party providers fail metadata queries even when openInputStream works cleanly
         runCatching {
             resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
                 ?.use { cursor ->
                     if (cursor.moveToFirst()) {
                         val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                         val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
-                        if (nameIdx >= 0 && !cursor.isNull(nameIdx)) displayName = cursor.getString(nameIdx)
+                        if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
+                            cursor.getString(nameIdx)?.takeIf { it.isNotBlank() }?.let { displayName = it }
+                        }
                         if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) sizeBytes = cursor.getLong(sizeIdx)
                     }
                 }
-        }.onFailure { err ->
-            throw AppException(ErrorCode.FILE_ACCESS_DENIED, cause = err)
         }
 
-        val declaredMime = resolver.getType(uri) ?: "application/octet-stream"
+        val declaredMime = runCatching { resolver.getType(uri) }.getOrNull() ?: "application/octet-stream"
         val ext = FilenameSanitizer.extractExtension(displayName)
         val header = ByteArray(FileSignatureDetector.HEADER_SAMPLE_SIZE)
         val readCount = try {
             resolver.openInputStream(uri)?.use { it.read(header) }
                 ?: throw AppException(ErrorCode.FILE_NOT_FOUND)
         } catch (se: SecurityException) {
-            throw AppException(ErrorCode.FILE_ACCESS_DENIED, cause = se)
+            throw AppException(
+                ErrorCode.FILE_ACCESS_DENIED,
+                userMessage = "Permission to read this file was denied or expired. Please re-select it from your device.",
+                cause = se
+            )
         }
 
         val signature = if (readCount > 0) FileSignatureDetector.detect(header, readCount) else DetectedSignature.UNKNOWN
@@ -255,32 +283,87 @@ class OutputSaver(private val context: Context) {
         val safeName = ensureSafeName(desiredFileName)
         if (!destinationTreeUri.isNullOrBlank()) {
             val tree = DocumentFile.fromTreeUri(context, Uri.parse(destinationTreeUri))
-                ?: throw AppException(ErrorCode.FILE_ACCESS_DENIED, "Unable to access selected output folder.")
+                ?: throw AppException(
+                    ErrorCode.FILE_ACCESS_DENIED,
+                    "Folder permission expired. Please select your output folder again."
+                )
             val doc = tree.createFile(mimeType, safeName)
                 ?: throw AppException(ErrorCode.FILE_ACCESS_DENIED, "Could not create output file in selected folder.")
             context.contentResolver.openOutputStream(doc.uri)?.use { out ->
                 FileInputStream(tempOutput).use { inp -> inp.copyTo(out, 16 * 1024) }
             } ?: throw AppException(ErrorCode.FILE_ACCESS_DENIED)
-            OutputArtifact(
+            return@withContext OutputArtifact(
                 uri = doc.uri.toString(),
                 fileName = doc.name ?: safeName,
                 mimeType = mimeType,
                 sizeBytes = tempOutput.length()
             )
-        } else {
-            val dir = defaultOutputDirectory()
-            val target = resolveUniqueFile(dir, safeName)
-            FileInputStream(tempOutput).use { inp ->
-                FileOutputStream(target).use { out -> inp.copyTo(out, 16 * 1024) }
+        }
+
+        // On Android 10+ (API 29+), save directly to public Downloads/DocuSuite via MediaStore.
+        // Requires ZERO storage permissions and makes every saved file immediately visible in Files/Downloads!
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            saveViaMediaStoreDownloads(tempOutput, safeName, mimeType)?.let { return@withContext it }
+        }
+
+        // Fallback (API 26-28 or OEM MediaStore failure): app-managed Documents/DocuSuite folder
+        val dir = defaultOutputDirectory()
+        val target = resolveUniqueFile(dir, safeName)
+        FileInputStream(tempOutput).use { inp ->
+            FileOutputStream(target).use { out -> inp.copyTo(out, 16 * 1024) }
+        }
+        OutputArtifact(
+            uri = Uri.fromFile(target).toString(),
+            fileName = target.name,
+            mimeType = mimeType,
+            sizeBytes = target.length()
+        )
+    }
+
+    private fun saveViaMediaStoreDownloads(
+        tempOutput: File,
+        safeName: String,
+        mimeType: String
+    ): OutputArtifact? = runCatching {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        val resolver = context.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, safeName)
+            put(MediaStore.Downloads.MIME_TYPE, mimeType)
+            put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/DocuSuite")
+            put(MediaStore.Downloads.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
+        try {
+            resolver.openOutputStream(uri)?.use { out ->
+                FileInputStream(tempOutput).use { inp -> inp.copyTo(out, 16 * 1024) }
+            } ?: run {
+                resolver.delete(uri, null, null)
+                return null
+            }
+            val publishValues = ContentValues().apply {
+                put(MediaStore.Downloads.IS_PENDING, 0)
+            }
+            resolver.update(uri, publishValues, null, null)
+            var actualName = safeName
+            runCatching {
+                resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst() && !c.isNull(0)) {
+                        c.getString(0)?.takeIf { it.isNotBlank() }?.let { actualName = it }
+                    }
+                }
             }
             OutputArtifact(
-                uri = Uri.fromFile(target).toString(),
-                fileName = target.name,
+                uri = uri.toString(),
+                fileName = actualName,
                 mimeType = mimeType,
-                sizeBytes = target.length()
+                sizeBytes = tempOutput.length()
             )
+        } catch (t: Throwable) {
+            runCatching { resolver.delete(uri, null, null) }
+            throw t
         }
-    }
+    }.getOrNull()
 
     /**
      * Converts an app-managed file:// URI to a FileProvider content:// URI so Android 7+
@@ -306,6 +389,8 @@ class OutputSaver(private val context: Context) {
             if (f.canonicalPath.startsWith(appRoot)) {
                 return f.delete()
             }
+        } else if (uri.scheme == ContentResolver.SCHEME_CONTENT && uri.authority == MediaStore.AUTHORITY) {
+            return context.contentResolver.delete(uri, null, null) > 0
         }
         false
     }.getOrDefault(false)

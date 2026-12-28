@@ -609,8 +609,12 @@ class PdfConversionEngine(
                             pdf.openPage(i).use { page ->
                                 val scale = min(1f, level.maxEdgePx.toFloat() / maxOf(page.width, page.height).toFloat())
                                     .coerceAtLeast(0.5f)
-                                val w = (page.width * scale * 1.5f).roundToInt().coerceAtLeast(1)
-                                val h = (page.height * scale * 1.5f).roundToInt().coerceAtLeast(1)
+                                val rawW = (page.width * scale * 1.5f).roundToInt().coerceAtLeast(1)
+                                val rawH = (page.height * scale * 1.5f).roundToInt().coerceAtLeast(1)
+                                val maxEdge = maxOf(rawW, rawH)
+                                val clamp = if (maxEdge > 2200) 2200f / maxEdge else 1f
+                                val w = (rawW * clamp).roundToInt().coerceAtLeast(1)
+                                val h = (rawH * clamp).roundToInt().coerceAtLeast(1)
                                 val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
                                 try {
                                     Canvas(bmp).drawColor(Color.WHITE)
@@ -626,9 +630,15 @@ class PdfConversionEngine(
                                 }
                             }
                         }
+                        if (outDoc.numberOfPages == 0) {
+                            throw AppException(ErrorCode.INVALID_FILE, "PDF has no readable pages to compress.")
+                        }
                         outDoc.save(outputFile)
                     }
                 }
+            }
+            if (!outputFile.exists() || outputFile.length() <= 0L) {
+                throw AppException(ErrorCode.OUTPUT_VALIDATION_FAILED, "Compressed PDF could not be written.")
             }
         } finally {
             if (renderTarget !== inputFile) runCatching { renderTarget.delete() }

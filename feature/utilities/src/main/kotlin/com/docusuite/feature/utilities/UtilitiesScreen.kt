@@ -132,6 +132,7 @@ private suspend fun recordUtilityOutput(
 fun UtilitiesScreen(
     modeKey: String,
     onBack: () -> Unit,
+    onTaskCompleted: (String) -> Unit = {},
     viewModel: UtilitiesViewModel = hiltViewModel()
 ) {
     val title = when (modeKey) {
@@ -157,18 +158,22 @@ fun UtilitiesScreen(
         }
     ) { padding ->
         when (modeKey) {
-            "qr" -> QrGeneratorView(Modifier.padding(padding), viewModel)
+            "qr" -> QrGeneratorView(Modifier.padding(padding), viewModel, onTaskCompleted)
             "word_count" -> WordCounterView(Modifier.padding(padding))
             "text_diff" -> TextDiffView(Modifier.padding(padding))
             "size_calc" -> SizeCalculatorView(Modifier.padding(padding))
-            "exif" -> ExifMetadataView(Modifier.padding(padding), viewModel)
+            "exif" -> ExifMetadataView(Modifier.padding(padding), viewModel, onTaskCompleted)
             else -> FileInfoView(Modifier.padding(padding), viewModel)
         }
     }
 }
 
 @Composable
-private fun QrGeneratorView(modifier: Modifier, viewModel: UtilitiesViewModel) {
+private fun QrGeneratorView(
+    modifier: Modifier,
+    viewModel: UtilitiesViewModel,
+    onTaskCompleted: (String) -> Unit
+) {
     val scope = rememberCoroutineScope()
     var inputText by remember { mutableStateOf("https://example.com") }
     var useBarcode by remember { mutableStateOf(false) }
@@ -255,8 +260,10 @@ private fun QrGeneratorView(modifier: Modifier, viewModel: UtilitiesViewModel) {
                                     saved.sizeBytes,
                                     startMs
                                 )
-                                statusMsg = "Saved ${saved.fileName}."
+                                val msg = "Saved ${saved.fileName} to Downloads/DocuSuite."
+                                statusMsg = msg
                                 errorMsg = null
+                                onTaskCompleted(msg)
                             } catch (t: Throwable) {
                                 errorMsg = t.message ?: "Failed to save image."
                             } finally {
@@ -381,6 +388,7 @@ private fun FileInfoView(modifier: Modifier, viewModel: UtilitiesViewModel) {
     var errorMsg by remember { mutableStateOf<String?>(null) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
+            viewModel.fileInspector.takePersistableReadPermission(uri)
             scope.launch {
                 runCatching { withContext(Dispatchers.IO) { viewModel.fileInspector.inspect(uri.toString()) } }
                     .onSuccess { info = it; errorMsg = null }
@@ -428,7 +436,11 @@ private fun FileInfoView(modifier: Modifier, viewModel: UtilitiesViewModel) {
 }
 
 @Composable
-private fun ExifMetadataView(modifier: Modifier, viewModel: UtilitiesViewModel) {
+private fun ExifMetadataView(
+    modifier: Modifier,
+    viewModel: UtilitiesViewModel,
+    onTaskCompleted: (String) -> Unit
+) {
     val scope = rememberCoroutineScope()
     var metadata by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var selectedUri by remember { mutableStateOf<Uri?>(null) }
@@ -438,6 +450,7 @@ private fun ExifMetadataView(modifier: Modifier, viewModel: UtilitiesViewModel) 
 
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
+            viewModel.fileInspector.takePersistableReadPermission(uri)
             selectedUri = uri
             errorMsg = null
             statusMsg = null
@@ -512,7 +525,9 @@ private fun ExifMetadataView(modifier: Modifier, viewModel: UtilitiesViewModel) 
                                     saved.sizeBytes,
                                     startMs
                                 )
-                                statusMsg = "Saved metadata-free copy: ${saved.fileName}."
+                                val msg = "Saved clean copy ${saved.fileName} to Downloads/DocuSuite."
+                                statusMsg = msg
+                                onTaskCompleted(msg)
                             } catch (t: Throwable) {
                                 errorMsg = t.message ?: "Failed to strip metadata."
                             } finally {

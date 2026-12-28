@@ -116,6 +116,7 @@ fun PdfToolScreen(
     modeKey: String,
     initialUri: String? = null,
     onBack: () -> Unit,
+    onTaskCompleted: (String) -> Unit = {},
     viewModel: PdfToolViewModel = hiltViewModel()
 ) {
     val mode = PdfToolMode.fromKey(modeKey)
@@ -155,6 +156,7 @@ fun PdfToolScreen(
     androidx.compose.runtime.LaunchedEffect(initialUri) {
         val parsed = initialUri?.let { runCatching { Uri.parse(it) }.getOrNull() } ?: return@LaunchedEffect
         if (selectedUris.isEmpty()) {
+            viewModel.fileInspector.takePersistableReadPermission(parsed)
             selectedUris.add(parsed)
             val info = runCatching { withContext(Dispatchers.IO) { viewModel.fileInspector.inspect(parsed.toString()) } }.getOrNull()
             val name = info?.displayName ?: parsed.lastPathSegment ?: "document.pdf"
@@ -174,6 +176,7 @@ fun PdfToolScreen(
         if (uris.isNotEmpty()) {
             scope.launch {
                 uris.forEach { uri ->
+                    viewModel.fileInspector.takePersistableReadPermission(uri)
                     selectedUris.add(uri)
                     val info = runCatching { withContext(Dispatchers.IO) { viewModel.fileInspector.inspect(uri.toString()) } }.getOrNull()
                     selectedNames.add(info?.displayName ?: uri.lastPathSegment ?: "file")
@@ -184,6 +187,7 @@ fun PdfToolScreen(
 
     val singleLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
+            viewModel.fileInspector.takePersistableReadPermission(uri)
             scope.launch {
                 selectedUris.clear()
                 selectedNames.clear()
@@ -460,12 +464,15 @@ fun PdfToolScreen(
                                         }
                                         when (res) {
                                             is ConversionResult.Success -> {
-                                                successMessage = "Saved ${res.outputs.size} file(s) (${Formatters.formatBytes(res.outputTotalBytes)}) in ${Formatters.formatDurationMs(res.durationMs)}."
+                                                val msg = "Saved ${res.outputs.size} file(s) to Downloads/DocuSuite (${Formatters.formatBytes(res.outputTotalBytes)})."
+                                                successMessage = msg
                                                 if (mode == PdfToolMode.EXTRACT_TEXT) {
                                                     extractedTextPreview = withContext(Dispatchers.IO) {
                                                         val tmp = viewModel.fileInspector.copyUriToTempFile(res.primaryOutput.uri, File(jobDir, "preview.txt"))
                                                         tmp.readText(Charsets.UTF_8).take(4000)
                                                     }
+                                                } else {
+                                                    onTaskCompleted(msg)
                                                 }
                                             }
                                             is ConversionResult.Failure -> errorMessage = res.error.userMessage
@@ -487,7 +494,9 @@ fun PdfToolScreen(
                                             )
                                         }
                                         recordToolkitSuccess(viewModel, selectedNames.firstOrNull() ?: "PDFs", "PDF", saved.uri, saved.fileName, saved.sizeBytes, startMs)
-                                        successMessage = "Merged into ${saved.fileName} (${Formatters.formatBytes(saved.sizeBytes)})."
+                                        val msg = "Merged into ${saved.fileName} (${Formatters.formatBytes(saved.sizeBytes)}) in Downloads/DocuSuite."
+                                        successMessage = msg
+                                        onTaskCompleted(msg)
                                     }
                                     PdfToolMode.SPLIT -> {
                                         progressFraction = null
@@ -503,7 +512,9 @@ fun PdfToolScreen(
                                             savedParts.forEach { saved ->
                                                 recordToolkitSuccess(viewModel, selectedNames.firstOrNull() ?: "PDF", "PDF", saved.uri, saved.fileName, saved.sizeBytes, startMs)
                                             }
-                                            successMessage = "Saved ${savedParts.size} individual PDF page files."
+                                            val msg = "Saved ${savedParts.size} split PDF page(s) to Downloads/DocuSuite."
+                                            successMessage = msg
+                                            onTaskCompleted(msg)
                                         } else {
                                             val saved = withContext(Dispatchers.IO) {
                                                 val input = viewModel.fileInspector.copyUriToTempFile(selectedUris.first().toString(), File(jobDir, "src.pdf"))
@@ -516,7 +527,9 @@ fun PdfToolScreen(
                                                 )
                                             }
                                             recordToolkitSuccess(viewModel, selectedNames.firstOrNull() ?: "PDF", "PDF", saved.uri, saved.fileName, saved.sizeBytes, startMs)
-                                            successMessage = "Saved ${saved.fileName} (${Formatters.formatBytes(saved.sizeBytes)})."
+                                            val msg = "Saved ${saved.fileName} (${Formatters.formatBytes(saved.sizeBytes)}) to Downloads/DocuSuite."
+                                            successMessage = msg
+                                            onTaskCompleted(msg)
                                         }
                                     }
                                     PdfToolMode.COMPRESS -> {
@@ -534,7 +547,9 @@ fun PdfToolScreen(
                                             Triple(o, r, s)
                                         }
                                         recordToolkitSuccess(viewModel, selectedNames.firstOrNull() ?: "PDF", "PDF", saved.uri, saved.fileName, saved.sizeBytes, startMs)
-                                        successMessage = "${Formatters.formatBytes(orig)} → ${Formatters.formatBytes(result)} (${Formatters.formatSizeChangeSummary(orig, result)})."
+                                        val msg = "Saved ${saved.fileName}: ${Formatters.formatBytes(orig)} → ${Formatters.formatBytes(result)} (${Formatters.formatSizeChangeSummary(orig, result)})"
+                                        successMessage = msg
+                                        onTaskCompleted(msg)
                                     }
                                     PdfToolMode.ORGANIZE -> {
                                         progressFraction = null
@@ -554,7 +569,9 @@ fun PdfToolScreen(
                                             order.size to s
                                         }
                                         recordToolkitSuccess(viewModel, selectedNames.firstOrNull() ?: "PDF", "PDF", saved.uri, saved.fileName, saved.sizeBytes, startMs)
-                                        successMessage = "Saved ${saved.fileName} ($pageCount page(s), rotated $rotateDegrees°)."
+                                        val msg = "Saved ${saved.fileName} ($pageCount page(s), rotated $rotateDegrees°) to Downloads/DocuSuite."
+                                        successMessage = msg
+                                        onTaskCompleted(msg)
                                     }
                                     PdfToolMode.WATERMARK -> {
                                         progressFraction = null
@@ -570,7 +587,9 @@ fun PdfToolScreen(
                                             )
                                         }
                                         recordToolkitSuccess(viewModel, selectedNames.firstOrNull() ?: "PDF", "PDF", saved.uri, saved.fileName, saved.sizeBytes, startMs)
-                                        successMessage = "Saved ${saved.fileName} (${Formatters.formatBytes(saved.sizeBytes)})."
+                                        val msg = "Saved ${saved.fileName} (${Formatters.formatBytes(saved.sizeBytes)}) to Downloads/DocuSuite."
+                                        successMessage = msg
+                                        onTaskCompleted(msg)
                                     }
                                     PdfToolMode.SECURITY -> {
                                         progressFraction = null
@@ -592,7 +611,9 @@ fun PdfToolScreen(
                                             )
                                         }
                                         recordToolkitSuccess(viewModel, selectedNames.firstOrNull() ?: "PDF", "PDF", saved.uri, saved.fileName, saved.sizeBytes, startMs)
-                                        successMessage = if (unlockMode) "Unlocked and saved ${saved.fileName}." else "Password-protected and saved ${saved.fileName}."
+                                        val msg = if (unlockMode) "Unlocked ${saved.fileName} in Downloads/DocuSuite." else "Password-protected ${saved.fileName} in Downloads/DocuSuite."
+                                        successMessage = msg
+                                        onTaskCompleted(msg)
                                     }
                                 }
                             } catch (ae: AppException) {

@@ -77,6 +77,7 @@ fun ImageToolScreen(
     modeKey: String,
     initialUri: String? = null,
     onBack: () -> Unit,
+    onTaskCompleted: (String) -> Unit = {},
     viewModel: ImageToolViewModel = hiltViewModel()
 ) {
     val scope = rememberCoroutineScope()
@@ -114,6 +115,7 @@ fun ImageToolScreen(
     androidx.compose.runtime.LaunchedEffect(initialUri) {
         val parsed = initialUri?.let { runCatching { Uri.parse(it) }.getOrNull() } ?: return@LaunchedEffect
         if (selectedUris.isEmpty()) {
+            viewModel.fileInspector.takePersistableReadPermission(parsed)
             selectedUris.add(parsed)
             val info = runCatching { withContext(Dispatchers.IO) { viewModel.fileInspector.inspect(parsed.toString()) } }.getOrNull()
             val name = info?.displayName ?: "image"
@@ -128,6 +130,7 @@ fun ImageToolScreen(
                 selectedUris.clear()
                 selectedNames.clear()
                 uris.forEach { uri ->
+                    viewModel.fileInspector.takePersistableReadPermission(uri)
                     selectedUris.add(uri)
                     val info = runCatching { withContext(Dispatchers.IO) { viewModel.fileInspector.inspect(uri.toString()) } }.getOrNull()
                     selectedNames.add(info?.displayName ?: "image")
@@ -288,7 +291,9 @@ fun ImageToolScreen(
                         errorMsg = null
                         scope.launch {
                             val firstInfo = runCatching {
-                                viewModel.fileInspector.inspect(selectedUris.first().toString())
+                                withContext(Dispatchers.IO) {
+                                    viewModel.fileInspector.inspect(selectedUris.first().toString())
+                                }
                             }.getOrNull()
                             val detectedFormat = firstInfo?.resolvedFormat
                                 ?.takeIf { it != FileFormat.UNKNOWN }
@@ -304,7 +309,7 @@ fun ImageToolScreen(
                                     quality = quality.toInt(),
                                     targetWidthPx = widthText.toIntOrNull(),
                                     targetHeightPx = heightText.toIntOrNull(),
-                                    targetSizeBytes = targetKbText.toLongOrNull()?.times(1024L),
+                                    targetSizeBytes = targetKbText.toLongOrNull()?.takeIf { it > 0L }?.times(1024L),
                                     rotationDegrees = rotation,
                                     flipHorizontal = flipH,
                                     filterPreset = filterPreset,
@@ -319,8 +324,10 @@ fun ImageToolScreen(
                                     val delta = if (res.originalTotalBytes > 0L) {
                                         " • ${Formatters.formatSizeChangeSummary(res.originalTotalBytes, res.outputTotalBytes)}"
                                     } else ""
-                                    val warn = res.warningMessage?.let { "\n$it" }.orEmpty()
-                                    successMsg = "Converted ${res.outputs.size} file(s) → ${Formatters.formatBytes(res.outputTotalBytes)}$delta$warn"
+                                    val warn = res.warningMessage?.let { " ($it)" }.orEmpty()
+                                    val msg = "Saved ${res.outputs.size} file(s) to Downloads/DocuSuite → ${Formatters.formatBytes(res.outputTotalBytes)}$delta$warn"
+                                    successMsg = msg
+                                    onTaskCompleted(msg)
                                 }
                                 is ConversionResult.Failure -> errorMsg = res.error.userMessage
                             }

@@ -402,6 +402,9 @@ class ImageConversionEngine(
             bitmap.compress(format, 10, baos)
             baos.toByteArray()
         }
+        if (finalBytes.isEmpty()) {
+            throw AppException(ErrorCode.CONVERSION_FAILED, "Could not compress image to the target size.")
+        }
         outputFile.writeBytes(finalBytes)
     }
 

@@ -243,6 +243,7 @@ class ScannerViewModel @Inject constructor(
 fun ScannerScreen(
     modeKey: String,
     onBack: () -> Unit,
+    onTaskCompleted: (String) -> Unit = {},
     viewModel: ScannerViewModel = hiltViewModel()
 ) {
     val context = LocalContext.current
@@ -484,7 +485,9 @@ fun ScannerScreen(
                                             createdAt = now
                                         )
                                     )
-                                    statusMsg = "Exported ${output.fileName} (${scanPages.size} page(s), ${Formatters.formatBytes(output.sizeBytes)})."
+                                    val msg = "Exported ${output.fileName} (${scanPages.size} page(s), ${Formatters.formatBytes(output.sizeBytes)}) to Downloads/DocuSuite."
+                                    statusMsg = msg
+                                    onTaskCompleted(msg)
                                 }
                                 is ConversionResult.Failure -> errorMsg = res.error.userMessage
                             }
@@ -559,15 +562,46 @@ fun ScannerScreen(
                 },
                 onSaveOcrTxt = {
                     scope.launch {
+                        val startMs = System.currentTimeMillis()
                         val jobDir = viewModel.tempFileManager.createJobDir("ocr_txt_${UUID.randomUUID()}")
                         try {
-                            val tmp = File(jobDir, "ocr.txt").apply { writeText(extractedText, Charsets.UTF_8) }
-                            val saved = viewModel.outputSaver.saveFile(
-                                tmp,
-                                FilenameSanitizer.buildOutputFileName("${docName}_ocr", "txt"),
-                                FileFormat.TXT.mimeType
+                            val saved = withContext(Dispatchers.IO) {
+                                val tmp = File(jobDir, "ocr.txt").apply { writeText(extractedText, Charsets.UTF_8) }
+                                viewModel.outputSaver.saveFile(
+                                    tmp,
+                                    FilenameSanitizer.buildOutputFileName("${docName}_ocr", "txt"),
+                                    FileFormat.TXT.mimeType
+                                )
+                            }
+                            val now = System.currentTimeMillis()
+                            viewModel.fileRepository.upsertFile(
+                                DocumentFile(
+                                    displayName = saved.fileName,
+                                    mimeType = saved.mimeType,
+                                    extension = "txt",
+                                    fileSize = saved.sizeBytes,
+                                    sourceUri = saved.uri,
+                                    createdAt = now,
+                                    modifiedAt = now,
+                                    category = FileCategory.TEXT
+                                )
                             )
-                            statusMsg = "Saved ${saved.fileName}."
+                            viewModel.historyRepository.insert(
+                                ConversionHistoryItem(
+                                    sourceFileName = "$docName (OCR)",
+                                    sourceFormat = "SCAN",
+                                    targetFormat = "TXT",
+                                    outputUri = saved.uri,
+                                    outputFileName = saved.fileName,
+                                    outputSizeBytes = saved.sizeBytes,
+                                    status = ConversionStatus.SUCCESS,
+                                    durationMs = (now - startMs).coerceAtLeast(0L),
+                                    createdAt = now
+                                )
+                            )
+                            val msg = "Saved ${saved.fileName} to Downloads/DocuSuite."
+                            statusMsg = msg
+                            onTaskCompleted(msg)
                         } catch (t: Throwable) {
                             errorMsg = t.message ?: "Failed to save TXT."
                         } finally {
@@ -695,8 +729,11 @@ fun ScannerScreen(
                                 createdAt = now
                             )
                         )
-                        statusMsg = "Saved image ${saved.fileName} (${Formatters.formatBytes(saved.sizeBytes)})."
+                        val msg = "Saved ${saved.fileName} (${Formatters.formatBytes(saved.sizeBytes)}) to Downloads/DocuSuite."
+                        statusMsg = msg
                         errorMsg = null
+                        editorPageIndex = null
+                        onTaskCompleted(msg)
                     }.onFailure { err ->
                         errorMsg = err.message ?: "Could not save edited image."
                     }

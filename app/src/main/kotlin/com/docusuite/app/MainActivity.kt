@@ -38,8 +38,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
-import android.app.LocaleManager
-import android.os.LocaleList
+import android.widget.Toast
 import com.docusuite.core.design.components.PrivacyConfirmationDialog
 import com.docusuite.core.design.theme.DocuSuiteTheme
 import com.docusuite.domain.model.UserSettings
@@ -75,17 +74,8 @@ class MainActivity : ComponentActivity() {
             val settings by settingsRepository.observeSettings()
                 .collectAsStateWithLifecycle(initialValue = UserSettings())
 
-            // Sync persisted language choice on Android 13+ (fixes BUG-008)
-            LaunchedEffect(settings.applicationLanguage) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    val lm = getSystemService(LocaleManager::class.java)
-                    val desired = LocaleList.forLanguageTags(settings.applicationLanguage)
-                    if (lm != null && lm.applicationLocales != desired) {
-                        lm.applicationLocales = desired
-                    }
-                }
-            }
-
+            // Locale is applied ONLY on explicit tap in SettingsScreen (never in LaunchedEffect on
+            // initialValue = UserSettings(), which caused an infinite Activity recreation blink loop!)
             DocuSuiteTheme(themeMode = settings.themeMode) {
                 DocuSuiteAppShell(
                     showOnboarding = !settings.onboardingCompleted,
@@ -95,6 +85,9 @@ class MainActivity : ComponentActivity() {
                         lifecycleScope.launch {
                             settingsRepository.updateSettings { it.copy(onboardingCompleted = true) }
                         }
+                    },
+                    onShowToast = { msg ->
+                        Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
                     }
                 )
             }
@@ -146,12 +139,14 @@ private fun DocuSuiteAppShell(
     showOnboarding: Boolean,
     externalFileUri: String?,
     onConsumeExternalFileUri: () -> Unit,
-    onDismissOnboarding: () -> Unit
+    onDismissOnboarding: () -> Unit,
+    onShowToast: (String) -> Unit
 ) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     val showBottomBar = TopTab.entries.any { it.route == currentRoute }
+    var homeSuccessBanner by androidx.compose.runtime.remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(externalFileUri) {
         if (!externalFileUri.isNullOrBlank()) {
@@ -168,6 +163,15 @@ private fun DocuSuiteAppShell(
             popUpTo(navController.graph.findStartDestination().id) { saveState = true }
             launchSingleTop = true
             restoreState = true
+        }
+    }
+
+    val completeTaskAndGoHome: (String) -> Unit = { summary ->
+        homeSuccessBanner = summary
+        onShowToast(summary)
+        navController.navigate(TopTab.HOME.route) {
+            popUpTo(navController.graph.findStartDestination().id) { inclusive = false }
+            launchSingleTop = true
         }
     }
 
@@ -212,7 +216,9 @@ private fun DocuSuiteAppShell(
                     HomeScreen(
                         onNavigateToRoute = { navController.navigate(it) },
                         onOpenToolsTab = { navigateTab(TopTab.TOOLS) },
-                        onOpenFilesTab = { navigateTab(TopTab.FILES) }
+                        onOpenFilesTab = { navigateTab(TopTab.FILES) },
+                        externalSuccessMessage = homeSuccessBanner,
+                        onDismissExternalSuccess = { homeSuccessBanner = null }
                     )
                 }
                 composable(TopTab.TOOLS.route) {
@@ -258,7 +264,8 @@ private fun DocuSuiteAppShell(
                     PdfToolScreen(
                         modeKey = entry.arguments?.getString("mode") ?: "to_image",
                         initialUri = entry.arguments?.getString("uri")?.let { Uri.decode(it) },
-                        onBack = { navController.popBackStack() }
+                        onBack = { navController.popBackStack() },
+                        onTaskCompleted = completeTaskAndGoHome
                     )
                 }
                 composable(
@@ -268,7 +275,8 @@ private fun DocuSuiteAppShell(
                     ImageToolScreen(
                         modeKey = entry.arguments?.getString("mode") ?: "convert",
                         initialUri = entry.arguments?.getString("uri")?.let { Uri.decode(it) },
-                        onBack = { navController.popBackStack() }
+                        onBack = { navController.popBackStack() },
+                        onTaskCompleted = completeTaskAndGoHome
                     )
                 }
                 composable(
@@ -278,7 +286,8 @@ private fun DocuSuiteAppShell(
                     DocumentToolScreen(
                         modeKey = entry.arguments?.getString("mode") ?: "text",
                         initialUri = entry.arguments?.getString("uri")?.let { Uri.decode(it) },
-                        onBack = { navController.popBackStack() }
+                        onBack = { navController.popBackStack() },
+                        onTaskCompleted = completeTaskAndGoHome
                     )
                 }
                 composable(
@@ -287,7 +296,8 @@ private fun DocuSuiteAppShell(
                 ) { entry ->
                     ScannerScreen(
                         modeKey = entry.arguments?.getString("mode") ?: "camera",
-                        onBack = { navController.popBackStack() }
+                        onBack = { navController.popBackStack() },
+                        onTaskCompleted = completeTaskAndGoHome
                     )
                 }
                 composable(
@@ -296,7 +306,8 @@ private fun DocuSuiteAppShell(
                 ) { entry ->
                     UtilitiesScreen(
                         modeKey = entry.arguments?.getString("mode") ?: "file_info",
-                        onBack = { navController.popBackStack() }
+                        onBack = { navController.popBackStack() },
+                        onTaskCompleted = completeTaskAndGoHome
                     )
                 }
             }
