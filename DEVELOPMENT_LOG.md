@@ -4,6 +4,13 @@ Chronological record of project commits and audit milestones.
 
 ---
 
+## `374cda8` — `v0.4.1-alpha` Real-Device Fixes (CI Run [`52315723811`](https://github.com/Meesh95/DocuSuite/actions/runs/52315723811): SUCCESS, `2m55s`, `31,398,603` bytes)
+- Switched `OutputSaver` default output on Android 10+ (API 29+) to **public `Downloads/DocuSuite/` via `MediaStore.Downloads`** (zero storage permissions needed, instantly visible in phone Files/Downloads app).
+- Fixed infinite language-switching blinking loop (`MainActivity` no longer calls `LocaleManager` on `initialValue = UserSettings()`; `SettingsScreen` applies locale once only on explicit user tap).
+- Hardened `SafFileInspector` (don't fail `inspect()` when OEM `OpenableColumns` query throws if `openInputStream` works; added `takePersistableReadPermission` / `takePersistableReadWritePermission` and wired across `Home`, `FileViewer`, `PdfTool`, `ImageTool`, `DocumentTool`, and `Utilities`).
+- Hardened `compressPdf` (clamp `≤ 2200px`, verify non-empty output) and `compressToTargetSize` (verify non-empty bytes).
+- Wired `onTaskCompleted` auto-return to **Home** with Toast + green banner right above **Recent Work** across PDF, Image, Document/Archive, Scanner (PDF, OCR TXT + DB log, standalone edit), and Utilities (QR/EXIF).
+
 ## `180cf91` — `v0.4.0-alpha` Phase 1 Stabilisation (CI Run [`52302377263`](https://github.com/Meesh95/DocuSuite/actions/runs/52302377263): SUCCESS, `3m37s`, `31,386,278` bytes)
 - Fixed `BUG-001` (archive extraction persists files before deleting `jobDir`, optional SAF folder picker).
 - Fixed `BUG-002` (`FileProvider` + `file_paths.xml` + `toShareableUri` + `ClipData` share intents).

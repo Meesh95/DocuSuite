@@ -1,7 +1,7 @@
 # DocuSuite 2.0 — Project Status
 
 > **Last Updated:** 2026-12-28  
-> **App Version:** `0.4.0-alpha` (`versionCode = 5`, commit `180cf91`, CI [`52302377263`](https://github.com/Meesh95/DocuSuite/actions/runs/52302377263) **GREEN** in `3m37s`, APK `31,386,278` bytes / ~29.9 MB)
+> **App Version:** `0.4.1-alpha` (`versionCode = 6`, commit `374cda8`, CI [`52315723811`](https://github.com/Meesh95/DocuSuite/actions/runs/52315723811) **GREEN** in `2m55s`, APK `31,398,603` bytes / ~29.9 MB)
 
 ---
 
