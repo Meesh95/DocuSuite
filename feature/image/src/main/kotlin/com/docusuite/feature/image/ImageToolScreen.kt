@@ -55,21 +55,27 @@ import com.docusuite.domain.model.ConversionRequest
 import com.docusuite.domain.model.ConversionResult
 import com.docusuite.domain.model.FileFormat
 import com.docusuite.domain.model.ImageFilterPreset
+import com.docusuite.domain.repository.SettingsRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.UUID
 import javax.inject.Inject
 
 @HiltViewModel
 class ImageToolViewModel @Inject constructor(
     val orchestrator: ConversionOrchestrator,
-    val fileInspector: SafFileInspector
+    val fileInspector: SafFileInspector,
+    val settingsRepository: SettingsRepository
 ) : ViewModel()
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ImageToolScreen(
     modeKey: String,
+    initialUri: String? = null,
     onBack: () -> Unit,
     viewModel: ImageToolViewModel = hiltViewModel()
 ) {
@@ -94,6 +100,28 @@ fun ImageToolScreen(
     var successMsg by remember { mutableStateOf<String?>(null) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
+    // Wire persisted DataStore defaults (fixes BUG-008)
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        runCatching { viewModel.settingsRepository.observeSettings().first() }.onSuccess { s ->
+            if (modeKey != "compress") {
+                quality = s.defaultImageQuality.toFloat().coerceIn(10f, 100f)
+            }
+            stripMetadata = s.stripMetadataByDefault
+        }
+    }
+
+    // Pre-populate file handed off from HomeScreen conversion sheet (fixes BUG-009)
+    androidx.compose.runtime.LaunchedEffect(initialUri) {
+        val parsed = initialUri?.let { runCatching { Uri.parse(it) }.getOrNull() } ?: return@LaunchedEffect
+        if (selectedUris.isEmpty()) {
+            selectedUris.add(parsed)
+            val info = runCatching { withContext(Dispatchers.IO) { viewModel.fileInspector.inspect(parsed.toString()) } }.getOrNull()
+            val name = info?.displayName ?: "image"
+            selectedNames.add(name)
+            outputBaseName = FilenameSanitizer.stripExtension(name) + "_out"
+        }
+    }
+
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) {
             scope.launch {
@@ -101,7 +129,7 @@ fun ImageToolScreen(
                 selectedNames.clear()
                 uris.forEach { uri ->
                     selectedUris.add(uri)
-                    val info = runCatching { viewModel.fileInspector.inspect(uri.toString()) }.getOrNull()
+                    val info = runCatching { withContext(Dispatchers.IO) { viewModel.fileInspector.inspect(uri.toString()) } }.getOrNull()
                     selectedNames.add(info?.displayName ?: "image")
                 }
                 if (selectedNames.size == 1) {

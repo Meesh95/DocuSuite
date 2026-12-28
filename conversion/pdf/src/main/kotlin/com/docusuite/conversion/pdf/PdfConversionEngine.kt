@@ -41,7 +41,9 @@ import com.tom_roush.pdfbox.pdmodel.encryption.AccessPermission
 import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
 import com.tom_roush.pdfbox.pdmodel.encryption.StandardProtectionPolicy
 import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
+import com.tom_roush.pdfbox.pdmodel.font.encoding.WinAnsiEncoding
 import com.tom_roush.pdfbox.pdmodel.graphics.image.JPEGFactory
+import com.tom_roush.pdfbox.pdmodel.graphics.image.LosslessFactory
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import com.tom_roush.pdfbox.util.Matrix
 import kotlinx.coroutines.Dispatchers
@@ -145,63 +147,72 @@ class PdfConversionEngine(
         onProgress: (ConversionProgress) -> Unit
     ): List<OutputArtifact> {
         val pdfFile = fileInspector.copyUriToTempFile(request.sourceUris.first(), File(jobDir, "input.pdf"))
-        val pfd = ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY)
+        val renderTarget = prepareReadablePdfForRenderer(pdfFile, jobDir, request.options.password)
+        val pfd = ParcelFileDescriptor.open(renderTarget, ParcelFileDescriptor.MODE_READ_ONLY)
         val outputs = mutableListOf<OutputArtifact>()
-        pfd.use { fd ->
-            val renderer = PdfRenderer(fd)
-            renderer.use { pdf ->
-                if (pdf.pageCount <= 0) throw AppException(ErrorCode.INVALID_FILE, "PDF has no pages.")
-                val selectedPages = try {
-                    Formatters.parsePageSelection(request.options.pageRangeSpec, pdf.pageCount)
-                } catch (e: IllegalArgumentException) {
-                    throw AppException(ErrorCode.INVALID_PARAMETERS, e.message ?: "Invalid page range.")
+        try {
+            pfd.use { fd ->
+                val renderer = try {
+                    PdfRenderer(fd)
+                } catch (se: SecurityException) {
+                    throw AppException(ErrorCode.PASSWORD_REQUIRED, cause = se)
                 }
-                val dpiScale = (request.options.dpi.coerceIn(72, 300) / 72f)
-                selectedPages.forEachIndexed { idx, pageIndex ->
-                    coroutineContext.ensureActive()
-                    onProgress(
-                        ConversionProgress(
-                            request.jobId,
-                            idx.toFloat() / selectedPages.size.toFloat(),
-                            idx + 1,
-                            selectedPages.size,
-                            "Rendering page ${pageIndex + 1} (${idx + 1}/${selectedPages.size})"
+                renderer.use { pdf ->
+                    if (pdf.pageCount <= 0) throw AppException(ErrorCode.INVALID_FILE, "PDF has no pages.")
+                    val selectedPages = try {
+                        Formatters.parsePageSelection(request.options.pageRangeSpec, pdf.pageCount)
+                    } catch (e: IllegalArgumentException) {
+                        throw AppException(ErrorCode.INVALID_PARAMETERS, e.message ?: "Invalid page range.")
+                    }
+                    val dpiScale = (request.options.dpi.coerceIn(72, 300) / 72f)
+                    selectedPages.forEachIndexed { idx, pageIndex ->
+                        coroutineContext.ensureActive()
+                        onProgress(
+                            ConversionProgress(
+                                request.jobId,
+                                idx.toFloat() / selectedPages.size.toFloat(),
+                                idx + 1,
+                                selectedPages.size,
+                                "Rendering page ${pageIndex + 1} (${idx + 1}/${selectedPages.size})"
+                            )
                         )
-                    )
-                    pdf.openPage(pageIndex).use { page ->
-                        // Clamp maximum dimension to avoid OOM on low-memory devices
-                        val rawW = (page.width * dpiScale).roundToInt().coerceAtLeast(1)
-                        val rawH = (page.height * dpiScale).roundToInt().coerceAtLeast(1)
-                        val maxSide = maxOf(rawW, rawH)
-                        val clamp = if (maxSide > 3200) 3200f / maxSide else 1f
-                        val w = (rawW * clamp).roundToInt().coerceAtLeast(1)
-                        val h = (rawH * clamp).roundToInt().coerceAtLeast(1)
+                        pdf.openPage(pageIndex).use { page ->
+                            // Clamp maximum dimension to avoid OOM on low-memory devices
+                            val rawW = (page.width * dpiScale).roundToInt().coerceAtLeast(1)
+                            val rawH = (page.height * dpiScale).roundToInt().coerceAtLeast(1)
+                            val maxSide = maxOf(rawW, rawH)
+                            val clamp = if (maxSide > 3200) 3200f / maxSide else 1f
+                            val w = (rawW * clamp).roundToInt().coerceAtLeast(1)
+                            val h = (rawH * clamp).roundToInt().coerceAtLeast(1)
 
-                        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                        try {
-                            Canvas(bmp).drawColor(Color.WHITE)
-                            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                            val tempImg = File(jobDir, "page_${pageIndex + 1}.${request.targetFormat.extension}")
-                            FileOutputStream(tempImg).use { out ->
-                                bmp.compress(
-                                    compressFormatFor(request.targetFormat, request.options.quality),
-                                    request.options.quality.coerceIn(1, 100),
-                                    out
+                            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                            try {
+                                Canvas(bmp).drawColor(Color.WHITE)
+                                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                val tempImg = File(jobDir, "page_${pageIndex + 1}.${request.targetFormat.extension}")
+                                FileOutputStream(tempImg).use { out ->
+                                    bmp.compress(
+                                        compressFormatFor(request.targetFormat, request.options.quality),
+                                        request.options.quality.coerceIn(1, 100),
+                                        out
+                                    )
+                                }
+                                val name = FilenameSanitizer.buildOutputFileName(
+                                    "${request.outputBaseName}_p${pageIndex + 1}",
+                                    request.targetFormat.extension
                                 )
+                                outputs.add(
+                                    outputSaver.saveFile(tempImg, name, request.targetFormat.mimeType, request.destinationTreeUri)
+                                )
+                            } finally {
+                                bmp.recycle()
                             }
-                            val name = FilenameSanitizer.buildOutputFileName(
-                                "${request.outputBaseName}_p${pageIndex + 1}",
-                                request.targetFormat.extension
-                            )
-                            outputs.add(
-                                outputSaver.saveFile(tempImg, name, request.targetFormat.mimeType, request.destinationTreeUri)
-                            )
-                        } finally {
-                            bmp.recycle()
                         }
                     }
                 }
             }
+        } finally {
+            if (renderTarget !== pdfFile) runCatching { renderTarget.delete() }
         }
         return outputs
     }
@@ -424,12 +435,12 @@ class PdfConversionEngine(
             PDDocument().use { dst ->
                 for (idx in pageOrderZeroBased) {
                     if (idx !in 0 until src.numberOfPages) continue
-                    val page = src.getPage(idx)
+                    // importPage clones the page dictionary so duplicate indices (e.g. [0, 0]) never alias
+                    val pageCopy = dst.importPage(src.getPage(idx))
                     val deltaRot = rotationsByIndex[idx] ?: 0
-                    if (deltaRot != 0) page.rotation = (page.rotation + deltaRot).mod(360)
-                    dst.addPage(page)
+                    if (deltaRot != 0) pageCopy.rotation = (pageCopy.rotation + deltaRot).mod(360)
                     if (idx in insertBlankAfterIndices) {
-                        dst.addPage(PDPage(page.mediaBox ?: PDRectangle.A4))
+                        dst.addPage(PDPage(pageCopy.mediaBox ?: PDRectangle.A4))
                     }
                 }
                 if (dst.numberOfPages == 0) {
@@ -451,34 +462,78 @@ class PdfConversionEngine(
         loadPdf(inputFile, password).use { doc ->
             val total = doc.numberOfPages
             val font = PDType1Font.HELVETICA_BOLD
-            for (i in 0 until total) {
-                val page = doc.getPage(i)
-                val box = page.mediaBox
-                PDPageContentStream(doc, page, PDPageContentStream.AppendMode.APPEND, true, true).use { cs ->
-                    if (!watermarkText.isNullOrBlank()) {
-                        cs.beginText()
-                        cs.setFont(font, 36f)
-                        cs.setNonStrokingColor(180, 180, 180)
-                        cs.setTextMatrix(
-                            Matrix.getRotateInstance(Math.toRadians(35.0), box.width * 0.2f, box.height * 0.35f)
-                        )
-                        cs.showText(watermarkText.take(64))
-                        cs.endText()
-                    }
-                    if (addPageNumbers) {
-                        val label = "Page ${i + 1} of $total"
-                        cs.beginText()
-                        cs.setFont(PDType1Font.HELVETICA, 10f)
-                        cs.setNonStrokingColor(90, 90, 90)
-                        cs.newLineAtOffset(box.width * 0.5f - 28f, 20f)
-                        cs.showText(label)
-                        cs.endText()
+            val cleanWatermark = watermarkText?.trim()?.take(64).orEmpty()
+            val needsUnicodeBitmap = cleanWatermark.isNotEmpty() && !isWinAnsiEncodable(cleanWatermark)
+            val unicodeBmp = if (needsUnicodeBitmap) renderWatermarkBitmap(cleanWatermark) else null
+            try {
+                val unicodePdImg = unicodeBmp?.let { LosslessFactory.createFromImage(doc, it) }
+                for (i in 0 until total) {
+                    val page = doc.getPage(i)
+                    val box = page.mediaBox
+                    PDPageContentStream(doc, page, PDPageContentStream.AppendMode.APPEND, true, true).use { cs ->
+                        if (cleanWatermark.isNotEmpty()) {
+                            if (unicodePdImg != null && unicodeBmp != null) {
+                                // Draw shaped Unicode/Hindi/emoji watermark via transparent bitmap (fixes BUG-003)
+                                val targetW = (box.width * 0.65f).coerceAtMost(unicodeBmp.width.toFloat())
+                                val aspect = unicodeBmp.height.toFloat() / unicodeBmp.width.toFloat().coerceAtLeast(1f)
+                                val targetH = targetW * aspect
+                                cs.saveGraphicsState()
+                                cs.transform(
+                                    Matrix.getRotateInstance(Math.toRadians(30.0), box.width * 0.22f, box.height * 0.38f)
+                                )
+                                cs.drawImage(unicodePdImg, 0f, 0f, targetW, targetH)
+                                cs.restoreGraphicsState()
+                            } else {
+                                cs.beginText()
+                                cs.setFont(font, 36f)
+                                cs.setNonStrokingColor(180, 180, 180)
+                                cs.setTextMatrix(
+                                    Matrix.getRotateInstance(Math.toRadians(35.0), box.width * 0.2f, box.height * 0.35f)
+                                )
+                                cs.showText(cleanWatermark)
+                                cs.endText()
+                            }
+                        }
+                        if (addPageNumbers) {
+                            val label = "Page ${i + 1} of $total"
+                            cs.beginText()
+                            cs.setFont(PDType1Font.HELVETICA, 10f)
+                            cs.setNonStrokingColor(90, 90, 90)
+                            cs.newLineAtOffset(box.width * 0.5f - 28f, 20f)
+                            cs.showText(label)
+                            cs.endText()
+                        }
                     }
                 }
+                doc.save(outputFile)
+            } finally {
+                unicodeBmp?.recycle()
             }
-            doc.save(outputFile)
         }
         outputFile
+    }
+
+    private fun isWinAnsiEncodable(text: String): Boolean = text.all { ch ->
+        ch.code in 0x20..0x7E && runCatching { WinAnsiEncoding.INSTANCE.contains(ch.code) }.getOrDefault(false)
+    }
+
+    private fun renderWatermarkBitmap(text: String): Bitmap {
+        val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(95, 110, 110, 110)
+            textSize = 72f
+            isFakeBoldText = true
+        }
+        val maxWidth = 1000
+        val layout = StaticLayout.Builder
+            .obtain(text, 0, text.length, paint, maxWidth)
+            .setAlignment(Layout.Alignment.ALIGN_CENTER)
+            .build()
+        val w = layout.width.coerceAtLeast(1)
+        val h = layout.height.coerceAtLeast(1)
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        layout.draw(canvas)
+        return bmp
     }
 
     suspend fun encryptPdf(
@@ -514,43 +569,69 @@ class PdfConversionEngine(
     }
 
     /**
+     * Decrypts a password-protected PDF into a temporary file so Android's native PdfRenderer
+     * (which lacks password APIs prior to API 35) can render pages cleanly.
+     */
+    fun prepareReadablePdfForRenderer(inputFile: File, tempDir: File, password: String?): File {
+        if (password.isNullOrEmpty()) return inputFile
+        val decrypted = File(tempDir, "unlocked_${System.nanoTime()}.pdf")
+        loadPdf(inputFile, password).use { doc ->
+            doc.isAllSecurityToBeRemoved = true
+            doc.save(decrypted)
+        }
+        return decrypted
+    }
+
+    /**
      * Re-renders pages as compressed JPEGs inside a new PDF.
      * Transparently reports actual resulting size (never claims fake savings).
      */
     suspend fun compressPdf(
         inputFile: File,
         outputFile: File,
-        level: CompressionLevel
+        level: CompressionLevel,
+        password: String? = null
     ): Pair<Long, Long> = withContext(Dispatchers.IO) {
         val originalSize = inputFile.length()
-        val pfd = ParcelFileDescriptor.open(inputFile, ParcelFileDescriptor.MODE_READ_ONLY)
-        pfd.use { fd ->
-            PdfRenderer(fd).use { renderer ->
-                PDDocument().use { outDoc ->
-                    for (i in 0 until renderer.pageCount) {
-                        renderer.openPage(i).use { page ->
-                            val scale = min(1f, level.maxEdgePx.toFloat() / maxOf(page.width, page.height).toFloat())
-                                .coerceAtLeast(0.5f)
-                            val w = (page.width * scale * 1.5f).roundToInt().coerceAtLeast(1)
-                            val h = (page.height * scale * 1.5f).roundToInt().coerceAtLeast(1)
-                            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                            try {
-                                Canvas(bmp).drawColor(Color.WHITE)
-                                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                                val pdPage = PDPage(PDRectangle(page.width.toFloat(), page.height.toFloat()))
-                                outDoc.addPage(pdPage)
-                                val pdImg = JPEGFactory.createFromImage(outDoc, bmp, level.jpegQuality / 100f)
-                                PDPageContentStream(outDoc, pdPage).use { cs ->
-                                    cs.drawImage(pdImg, 0f, 0f, page.width.toFloat(), page.height.toFloat())
+        val tempDir = outputFile.parentFile ?: inputFile.parentFile ?: context.cacheDir
+        val renderTarget = prepareReadablePdfForRenderer(inputFile, tempDir, password)
+        try {
+            val pfd = ParcelFileDescriptor.open(renderTarget, ParcelFileDescriptor.MODE_READ_ONLY)
+            pfd.use { fd ->
+                val renderer = try {
+                    PdfRenderer(fd)
+                } catch (se: SecurityException) {
+                    throw AppException(ErrorCode.PASSWORD_REQUIRED, cause = se)
+                }
+                renderer.use { pdf ->
+                    PDDocument().use { outDoc ->
+                        for (i in 0 until pdf.pageCount) {
+                            pdf.openPage(i).use { page ->
+                                val scale = min(1f, level.maxEdgePx.toFloat() / maxOf(page.width, page.height).toFloat())
+                                    .coerceAtLeast(0.5f)
+                                val w = (page.width * scale * 1.5f).roundToInt().coerceAtLeast(1)
+                                val h = (page.height * scale * 1.5f).roundToInt().coerceAtLeast(1)
+                                val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                                try {
+                                    Canvas(bmp).drawColor(Color.WHITE)
+                                    page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                    val pdPage = PDPage(PDRectangle(page.width.toFloat(), page.height.toFloat()))
+                                    outDoc.addPage(pdPage)
+                                    val pdImg = JPEGFactory.createFromImage(outDoc, bmp, level.jpegQuality / 100f)
+                                    PDPageContentStream(outDoc, pdPage).use { cs ->
+                                        cs.drawImage(pdImg, 0f, 0f, page.width.toFloat(), page.height.toFloat())
+                                    }
+                                } finally {
+                                    bmp.recycle()
                                 }
-                            } finally {
-                                bmp.recycle()
                             }
                         }
+                        outDoc.save(outputFile)
                     }
-                    outDoc.save(outputFile)
                 }
             }
+        } finally {
+            if (renderTarget !== inputFile) runCatching { renderTarget.delete() }
         }
         originalSize to outputFile.length()
     }

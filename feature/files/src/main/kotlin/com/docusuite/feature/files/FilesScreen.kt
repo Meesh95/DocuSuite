@@ -1,5 +1,6 @@
 package com.docusuite.feature.files
 
+import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
@@ -86,6 +87,8 @@ class FilesViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     fun isAccessible(uri: String): Boolean = fileInspector.isUriAccessible(uri)
+
+    fun shareableUri(uri: String): Uri = outputSaver.toShareableUri(uri)
 
     fun toggleStar(file: DocumentFile) = viewModelScope.launch {
         fileRepository.setStarred(file.id, !file.isStarred)
@@ -271,9 +274,11 @@ fun FilesScreen(
                                     message = "File URI is no longer accessible or permission was revoked."
                                 } else {
                                     runCatching {
+                                        val shareUri = viewModel.shareableUri(file.sourceUri)
                                         val share = Intent(Intent.ACTION_SEND).apply {
                                             type = file.mimeType
-                                            putExtra(Intent.EXTRA_STREAM, Uri.parse(file.sourceUri))
+                                            putExtra(Intent.EXTRA_STREAM, shareUri)
+                                            clipData = ClipData.newRawUri(file.displayName, shareUri)
                                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                         }
                                         context.startActivity(Intent.createChooser(share, "Share ${file.displayName}"))

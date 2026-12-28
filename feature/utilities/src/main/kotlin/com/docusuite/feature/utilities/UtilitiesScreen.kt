@@ -35,6 +35,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,8 +56,14 @@ import com.docusuite.core.file.OutputSaver
 import com.docusuite.core.file.SafFileInspector
 import com.docusuite.core.file.TempFileManager
 import com.docusuite.core.security.FilenameSanitizer
+import com.docusuite.domain.model.ConversionHistoryItem
 import com.docusuite.domain.model.ConversionOptions
+import com.docusuite.domain.model.ConversionStatus
+import com.docusuite.domain.model.DocumentFile
 import com.docusuite.domain.model.FileFormat
+import com.docusuite.domain.repository.ConversionHistoryRepository
+import com.docusuite.domain.repository.FileRepository
+import com.docusuite.domain.util.DiffLine
 import com.docusuite.domain.util.DiffType
 import com.docusuite.domain.util.TextUtilities
 import com.google.zxing.BarcodeFormat
@@ -75,8 +82,50 @@ class UtilitiesViewModel @Inject constructor(
     val fileInspector: SafFileInspector,
     val imageEngine: ImageConversionEngine,
     val tempFileManager: TempFileManager,
-    val outputSaver: OutputSaver
+    val outputSaver: OutputSaver,
+    val fileRepository: FileRepository,
+    val historyRepository: ConversionHistoryRepository
 ) : ViewModel()
+
+private suspend fun recordUtilityOutput(
+    viewModel: UtilitiesViewModel,
+    sourceName: String,
+    sourceFormat: String,
+    outFormat: FileFormat,
+    outputUri: String,
+    fileName: String,
+    sizeBytes: Long,
+    startMs: Long
+) {
+    val now = System.currentTimeMillis()
+    runCatching {
+        viewModel.fileRepository.upsertFile(
+            DocumentFile(
+                displayName = fileName,
+                mimeType = outFormat.mimeType,
+                extension = outFormat.extension,
+                fileSize = sizeBytes,
+                sourceUri = outputUri,
+                createdAt = now,
+                modifiedAt = now,
+                category = outFormat.category
+            )
+        )
+        viewModel.historyRepository.insert(
+            ConversionHistoryItem(
+                sourceFileName = sourceName,
+                sourceFormat = sourceFormat,
+                targetFormat = outFormat.displayName,
+                outputUri = outputUri,
+                outputFileName = fileName,
+                outputSizeBytes = sizeBytes,
+                status = ConversionStatus.SUCCESS,
+                durationMs = (now - startMs).coerceAtLeast(0L),
+                createdAt = now
+            )
+        )
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -181,17 +230,38 @@ private fun QrGeneratorView(modifier: Modifier, viewModel: UtilitiesViewModel) {
                     )
                     Spacer(modifier = Modifier.height(DocuSpacing.md))
                     OutlinedButton(onClick = {
+                        val bmp = generatedBitmap ?: return@OutlinedButton
                         scope.launch {
-                            val jobDir = viewModel.tempFileManager.createJobDir("qr_${UUID.randomUUID()}")
-                            val tmp = File(jobDir, "code.png")
-                            FileOutputStream(tmp).use { generatedBitmap!!.compress(Bitmap.CompressFormat.PNG, 100, it) }
-                            val saved = viewModel.outputSaver.saveFile(
-                                tmp,
-                                FilenameSanitizer.buildOutputFileName("docusuite_${if (useBarcode) "barcode" else "qr"}", "png"),
-                                FileFormat.PNG.mimeType
-                            )
-                            statusMsg = "Saved ${saved.fileName}."
-                            viewModel.tempFileManager.deleteJobDir(jobDir.name)
+                            val startMs = System.currentTimeMillis()
+                            val jobId = "qr_${UUID.randomUUID()}"
+                            val jobDir = viewModel.tempFileManager.createJobDir(jobId)
+                            try {
+                                val saved = withContext(Dispatchers.IO) {
+                                    val tmp = File(jobDir, "code.png")
+                                    FileOutputStream(tmp).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                                    viewModel.outputSaver.saveFile(
+                                        tmp,
+                                        FilenameSanitizer.buildOutputFileName("docusuite_${if (useBarcode) "barcode" else "qr"}", "png"),
+                                        FileFormat.PNG.mimeType
+                                    )
+                                }
+                                recordUtilityOutput(
+                                    viewModel,
+                                    if (useBarcode) "Barcode" else "QR Code",
+                                    "TEXT",
+                                    FileFormat.PNG,
+                                    saved.uri,
+                                    saved.fileName,
+                                    saved.sizeBytes,
+                                    startMs
+                                )
+                                statusMsg = "Saved ${saved.fileName}."
+                                errorMsg = null
+                            } catch (t: Throwable) {
+                                errorMsg = t.message ?: "Failed to save image."
+                            } finally {
+                                viewModel.tempFileManager.deleteJobDir(jobId)
+                            }
                         }
                     }) { Text("Save PNG") }
                 }
@@ -239,7 +309,11 @@ private fun WordCounterView(modifier: Modifier) {
 private fun TextDiffView(modifier: Modifier) {
     var left by remember { mutableStateOf("") }
     var right by remember { mutableStateOf("") }
-    val diff = remember(left, right) { TextUtilities.diffLines(left, right) }
+    var diff by remember { mutableStateOf<List<DiffLine>>(emptyList()) }
+
+    LaunchedEffect(left, right) {
+        diff = withContext(Dispatchers.Default) { TextUtilities.diffLines(left, right) }
+    }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -308,7 +382,7 @@ private fun FileInfoView(modifier: Modifier, viewModel: UtilitiesViewModel) {
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
             scope.launch {
-                runCatching { viewModel.fileInspector.inspect(uri.toString()) }
+                runCatching { withContext(Dispatchers.IO) { viewModel.fileInspector.inspect(uri.toString()) } }
                     .onSuccess { info = it; errorMsg = null }
                     .onFailure { errorMsg = it.message }
             }
@@ -360,19 +434,29 @@ private fun ExifMetadataView(modifier: Modifier, viewModel: UtilitiesViewModel) 
     var selectedUri by remember { mutableStateOf<Uri?>(null) }
     var selectedName by remember { mutableStateOf<String?>(null) }
     var statusMsg by remember { mutableStateOf<String?>(null) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
 
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             selectedUri = uri
+            errorMsg = null
+            statusMsg = null
             scope.launch {
-                val jobDir = viewModel.tempFileManager.createJobDir("exif_read")
-                val info = runCatching { viewModel.fileInspector.inspect(uri.toString()) }.getOrNull()
-                selectedName = info?.displayName ?: "image"
-                val tmp = runCatching { viewModel.fileInspector.copyUriToTempFile(uri.toString(), File(jobDir, "img")) }.getOrNull()
-                if (tmp != null) {
-                    metadata = withContext(Dispatchers.IO) { viewModel.imageEngine.readMetadata(tmp) }
+                val jobId = "exif_read_${UUID.randomUUID()}"
+                val jobDir = viewModel.tempFileManager.createJobDir(jobId)
+                try {
+                    val (name, tags) = withContext(Dispatchers.IO) {
+                        val info = viewModel.fileInspector.inspect(uri.toString())
+                        val tmp = viewModel.fileInspector.copyUriToTempFile(uri.toString(), File(jobDir, "img"))
+                        info.displayName to viewModel.imageEngine.readMetadata(tmp)
+                    }
+                    selectedName = name
+                    metadata = tags
+                } catch (t: Throwable) {
+                    errorMsg = t.message ?: "Failed to read metadata."
+                } finally {
+                    viewModel.tempFileManager.deleteJobDir(jobId)
                 }
-                viewModel.tempFileManager.deleteJobDir("exif_read")
             }
         }
     }
@@ -389,30 +473,51 @@ private fun ExifMetadataView(modifier: Modifier, viewModel: UtilitiesViewModel) 
                 Text(selectedName ?: "Select Image")
             }
         }
-        if (statusMsg != null) item { StatusBanner(statusMsg!!, isSuccess = true) }
+        if (errorMsg != null) item { StatusBanner(errorMsg!!, isError = true, onDismiss = { errorMsg = null }) }
+        if (statusMsg != null) item { StatusBanner(statusMsg!!, isSuccess = true, onDismiss = { statusMsg = null }) }
         if (selectedUri != null) {
             item {
                 Button(
                     onClick = {
+                        val targetUri = selectedUri ?: return@Button
+                        errorMsg = null
+                        statusMsg = null
                         scope.launch {
-                            val jobDir = viewModel.tempFileManager.createJobDir("exif_strip")
-                            val src = viewModel.fileInspector.copyUriToTempFile(selectedUri.toString(), File(jobDir, "src"))
-                            val out = File(jobDir, "clean.jpg")
-                            withContext(Dispatchers.IO) {
-                                viewModel.imageEngine.processImageFile(
-                                    src,
-                                    out,
+                            val startMs = System.currentTimeMillis()
+                            val jobId = "exif_strip_${UUID.randomUUID()}"
+                            val jobDir = viewModel.tempFileManager.createJobDir(jobId)
+                            try {
+                                val saved = withContext(Dispatchers.IO) {
+                                    val src = viewModel.fileInspector.copyUriToTempFile(targetUri.toString(), File(jobDir, "src"))
+                                    val out = File(jobDir, "clean.jpg")
+                                    viewModel.imageEngine.processImageFile(
+                                        src,
+                                        out,
+                                        FileFormat.JPG,
+                                        ConversionOptions(quality = 95, stripMetadata = true)
+                                    )
+                                    viewModel.outputSaver.saveFile(
+                                        out,
+                                        FilenameSanitizer.buildOutputFileName("${FilenameSanitizer.stripExtension(selectedName ?: "image")}_clean", "jpg"),
+                                        FileFormat.JPG.mimeType
+                                    )
+                                }
+                                recordUtilityOutput(
+                                    viewModel,
+                                    selectedName ?: "image",
+                                    "IMAGE",
                                     FileFormat.JPG,
-                                    ConversionOptions(quality = 95, stripMetadata = true)
+                                    saved.uri,
+                                    saved.fileName,
+                                    saved.sizeBytes,
+                                    startMs
                                 )
+                                statusMsg = "Saved metadata-free copy: ${saved.fileName}."
+                            } catch (t: Throwable) {
+                                errorMsg = t.message ?: "Failed to strip metadata."
+                            } finally {
+                                viewModel.tempFileManager.deleteJobDir(jobId)
                             }
-                            val saved = viewModel.outputSaver.saveFile(
-                                out,
-                                FilenameSanitizer.buildOutputFileName("${FilenameSanitizer.stripExtension(selectedName ?: "image")}_clean", "jpg"),
-                                FileFormat.JPG.mimeType
-                            )
-                            statusMsg = "Saved metadata-free copy: ${saved.fileName}."
-                            viewModel.tempFileManager.deleteJobDir("exif_strip")
                         }
                     },
                     modifier = Modifier.fillMaxWidth()

@@ -59,6 +59,19 @@ jobs:
       - name: Assemble debug APK (compiles all 23 modules)
         run: gradle :app:assembleDebug --no-daemon --stacktrace
 
+      - name: Audit BouncyCastle dependency version (SEC-001)
+        if: success()
+        run: |
+          gradle :app:dependencies --configuration debugRuntimeClasspath --no-daemon \
+            | grep -iE "bouncycastle|pdfbox" | head -n 40 || true
+
+      - name: Check 16 KB page-size alignment (Play Store Feb 2027)
+        if: success()
+        run: |
+          APK=$(ls app/build/outputs/apk/debug/*.apk | head -n 1)
+          echo "Checking APK: $APK"
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 -v 4 "$APK" | tail -n 20 || true
+
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:

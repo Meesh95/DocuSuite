@@ -394,7 +394,7 @@ fun HomeScreen(
                             } else if (!viewModel.isAccessible(u)) {
                                 bannerMessage = "This file was moved or permission expired."
                             } else {
-                                val encoded = URLEncoder.encode(u, "UTF-8")
+                                val encoded = android.net.Uri.encode(u)
                                 onNavigateToRoute("files/viewer?uri=$encoded")
                             }
                         },
@@ -554,7 +554,7 @@ fun HomeScreen(
 }
 
 private fun buildConversionOptionsForFile(file: InspectedFile): List<ConversionOptionAction> {
-    val encodedUri = URLEncoder.encode(file.uri, "UTF-8")
+    val encodedUri = android.net.Uri.encode(file.uri)
     val viewerOption = ConversionOptionAction(
         title = "Open & Read File",
         subtitle = "View right inside DocuSuite offline",
@@ -570,39 +570,39 @@ private fun buildConversionOptionsForFile(file: InspectedFile): List<ConversionO
     return when (file.resolvedFormat) {
         FileFormat.PDF -> listOf(
             viewerOption,
-            ConversionOptionAction("PDF to JPG / PNG / WebP", "Export pages as images (72–300 DPI)", "pdf/to_image", Icons.Rounded.Image),
-            ConversionOptionAction("PDF to Text", "Extract embedded text layer", "pdf/extract_text", Icons.Rounded.TextSnippet),
-            ConversionOptionAction("Compress PDF", "Reduce size with honest comparison", "pdf/compress", Icons.Rounded.SwapHoriz),
-            ConversionOptionAction("Merge PDFs", "Combine with other PDF files", "pdf/merge", Icons.Rounded.PictureAsPdf),
-            ConversionOptionAction("Split / Extract Pages", "Split by range or individual pages", "pdf/split", Icons.Rounded.PictureAsPdf),
-            ConversionOptionAction("Organize / Rotate Pages", "Rotate or pick page order", "pdf/organize", Icons.Rounded.PictureAsPdf),
-            ConversionOptionAction("Watermark & Page Numbers", "Stamp text watermark or page numbers", "pdf/watermark", Icons.Rounded.PictureAsPdf),
-            ConversionOptionAction("Protect / Unlock PDF", "Encrypt or unlock with valid password", "pdf/security", Icons.Rounded.Shield),
+            ConversionOptionAction("PDF to JPG / PNG / WebP", "Export pages as images (72–300 DPI)", "pdf/to_image?uri=$encodedUri", Icons.Rounded.Image),
+            ConversionOptionAction("PDF to Text", "Extract embedded text layer", "pdf/extract_text?uri=$encodedUri", Icons.Rounded.TextSnippet),
+            ConversionOptionAction("Compress PDF", "Reduce size with honest comparison", "pdf/compress?uri=$encodedUri", Icons.Rounded.SwapHoriz),
+            ConversionOptionAction("Merge PDFs", "Combine with other PDF files", "pdf/merge?uri=$encodedUri", Icons.Rounded.PictureAsPdf),
+            ConversionOptionAction("Split / Extract Pages", "Split by range or individual pages", "pdf/split?uri=$encodedUri", Icons.Rounded.PictureAsPdf),
+            ConversionOptionAction("Organize / Rotate Pages", "Rotate or pick page order", "pdf/organize?uri=$encodedUri", Icons.Rounded.PictureAsPdf),
+            ConversionOptionAction("Watermark & Page Numbers", "Stamp text watermark or page numbers", "pdf/watermark?uri=$encodedUri", Icons.Rounded.PictureAsPdf),
+            ConversionOptionAction("Protect / Unlock PDF", "Encrypt or unlock with valid password", "pdf/security?uri=$encodedUri", Icons.Rounded.Shield),
             infoOption
         )
         FileFormat.JPG, FileFormat.PNG, FileFormat.WEBP, FileFormat.BMP, FileFormat.GIF, FileFormat.HEIC -> listOf(
             viewerOption,
-            ConversionOptionAction("Convert Image Format", "JPG, PNG, or WebP output", "image/convert", Icons.Rounded.SwapHoriz),
-            ConversionOptionAction("Resize, Edit & Color Grade", "Mirror, rotate, resize & enhance", "image/edit", Icons.Rounded.Image),
-            ConversionOptionAction("Compress Image", "Quality or target KB size", "image/compress", Icons.Rounded.Image),
-            ConversionOptionAction("Convert to PDF", "Save photo(s) as PDF document", "pdf/from_image", Icons.Rounded.PictureAsPdf),
+            ConversionOptionAction("Convert Image Format", "JPG, PNG, or WebP output", "image/convert?uri=$encodedUri", Icons.Rounded.SwapHoriz),
+            ConversionOptionAction("Resize, Edit & Color Grade", "Mirror, rotate, resize & enhance", "image/edit?uri=$encodedUri", Icons.Rounded.Image),
+            ConversionOptionAction("Compress Image", "Quality or target KB size", "image/compress?uri=$encodedUri", Icons.Rounded.Image),
+            ConversionOptionAction("Convert to PDF", "Save photo(s) as PDF document", "pdf/from_image?uri=$encodedUri", Icons.Rounded.PictureAsPdf),
             ConversionOptionAction("Extract Text (OCR EN/HI)", "Read text from photo on-device", "scanner/ocr", Icons.Rounded.DocumentScanner),
             ConversionOptionAction("Image Metadata (EXIF)", "View or strip camera & GPS tags", "utilities/exif", Icons.Rounded.Info)
         )
         FileFormat.DOCX, FileFormat.XLSX, FileFormat.PPTX -> listOf(
             viewerOption,
-            ConversionOptionAction("Extract to TXT / CSV / HTML", "Offline OOXML text & table extraction", "document/office", Icons.Rounded.SwapHoriz),
+            ConversionOptionAction("Extract to TXT / CSV / HTML", "Offline OOXML text & table extraction", "document/office?uri=$encodedUri", Icons.Rounded.SwapHoriz),
             infoOption
         )
         FileFormat.TXT, FileFormat.MARKDOWN, FileFormat.HTML, FileFormat.CSV -> listOf(
             viewerOption,
-            ConversionOptionAction("Convert to PDF / HTML / TXT", "Format-preserving local conversion", "document/text", Icons.Rounded.SwapHoriz),
+            ConversionOptionAction("Convert to PDF / HTML / TXT", "Format-preserving local conversion", "document/text?uri=$encodedUri", Icons.Rounded.SwapHoriz),
             ConversionOptionAction("Word & Character Counter", "Count words, lines & read time", "utilities/word_count", Icons.Rounded.TextSnippet),
             infoOption
         )
         FileFormat.ZIP, FileFormat.TAR, FileFormat.GZIP -> listOf(
             viewerOption,
-            ConversionOptionAction("Inspect & Safely Extract", "ZIP-Slip & bomb protected extraction", "document/archive", Icons.Rounded.Archive),
+            ConversionOptionAction("Inspect & Safely Extract", "ZIP-Slip & bomb protected extraction", "document/archive?uri=$encodedUri", Icons.Rounded.Archive),
             infoOption
         )
         else -> listOf(

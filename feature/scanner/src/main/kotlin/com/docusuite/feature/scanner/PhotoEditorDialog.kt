@@ -171,10 +171,16 @@ fun PhotoEditorDialog(
         key3 = quad
     ) {
         val base = rawBitmap ?: run { value = null; return@produceState }
-        value = if (cropAppliedInPreview && !quad.isFullFrame()) {
+        val warped = if (cropAppliedInPreview && !quad.isFullFrame()) {
             withContext(Dispatchers.IO) { DocumentGeometry.warpPerspective(base, quad, 1280) }
         } else {
-            base
+            null
+        }
+        value = warped ?: base
+        awaitDispose {
+            if (warped != null && warped !== base && !warped.isRecycled) {
+                warped.recycle()
+            }
         }
     }
 
@@ -417,6 +423,13 @@ fun PhotoEditorDialog(
                     ) {
                         when (activeTab) {
                             EditorTab.CROP -> {
+                                if (extraRotation.mod(360) != 0) {
+                                    Text(
+                                        text = "Corner crop uses original photo orientation (${extraRotation.mod(360)}° rotation applies after crop).",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
                                 Text(
                                     text = "Drag the 4 orange corners to frame your document (Microsoft Lens style).",
                                     style = MaterialTheme.typography.bodySmall,

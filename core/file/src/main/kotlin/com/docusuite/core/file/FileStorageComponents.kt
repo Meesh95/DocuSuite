@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Environment
 import android.os.StatFs
 import android.provider.OpenableColumns
+import androidx.core.content.FileProvider
 import androidx.documentfile.provider.DocumentFile
 import com.docusuite.core.error.AppException
 import com.docusuite.core.error.ErrorCode
@@ -279,6 +280,22 @@ class OutputSaver(private val context: Context) {
                 sizeBytes = target.length()
             )
         }
+    }
+
+    /**
+     * Converts an app-managed file:// URI to a FileProvider content:// URI so Android 7+
+     * share intents never throw FileUriExposedException.
+     */
+    fun toShareableUri(uriString: String): Uri {
+        val uri = Uri.parse(uriString)
+        if (uri.scheme == ContentResolver.SCHEME_FILE) {
+            val path = uri.path ?: return uri
+            val file = File(path)
+            return runCatching {
+                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            }.getOrDefault(uri)
+        }
+        return uri
     }
 
     fun deleteIfAppManaged(uriString: String): Boolean = runCatching {

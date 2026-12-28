@@ -30,6 +30,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,7 +53,12 @@ import com.docusuite.core.file.OutputSaver
 import com.docusuite.core.file.SafFileInspector
 import com.docusuite.core.file.TempFileManager
 import com.docusuite.core.security.FilenameSanitizer
+import com.docusuite.domain.model.ConversionHistoryItem
+import com.docusuite.domain.model.ConversionStatus
+import com.docusuite.domain.model.DocumentFile
 import com.docusuite.domain.model.FileFormat
+import com.docusuite.domain.repository.ConversionHistoryRepository
+import com.docusuite.domain.repository.FileRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -66,7 +72,9 @@ class DocumentToolViewModel @Inject constructor(
     val fileInspector: SafFileInspector,
     val tempFileManager: TempFileManager,
     val outputSaver: OutputSaver,
-    val pdfEngine: PdfConversionEngine
+    val pdfEngine: PdfConversionEngine,
+    val fileRepository: FileRepository,
+    val historyRepository: ConversionHistoryRepository
 ) : ViewModel() {
     val officeExtractor = OfficeDocumentExtractor()
     val archiveProcessor = ArchiveProcessor()
@@ -76,43 +84,62 @@ class DocumentToolViewModel @Inject constructor(
 @Composable
 fun DocumentToolScreen(
     modeKey: String,
+    initialUri: String? = null,
     onBack: () -> Unit,
     viewModel: DocumentToolViewModel = hiltViewModel()
 ) {
     val scope = rememberCoroutineScope()
-    var selectedUri by remember { mutableStateOf<Uri?>(null) }
+    var selectedUri by remember(initialUri) { mutableStateOf(initialUri?.let { runCatching { Uri.parse(it) }.getOrNull() }) }
     var selectedName by remember { mutableStateOf<String?>(null) }
     var targetFormat by remember { mutableStateOf(if (modeKey == "office") FileFormat.TXT else FileFormat.PDF) }
+    var destinationTreeUri by remember { mutableStateOf<String?>(null) }
     var statusMsg by remember { mutableStateOf<String?>(null) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var previewText by remember { mutableStateOf<String?>(null) }
+    var isProcessing by remember { mutableStateOf(false) }
     var archiveEntries by remember { mutableStateOf<List<ArchiveEntryInfo>>(emptyList()) }
+
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
+        if (tree != null) {
+            destinationTreeUri = tree.toString()
+        }
+    }
+
+    suspend fun inspectSelected(uri: Uri) {
+        val info = runCatching { withContext(Dispatchers.IO) { viewModel.fileInspector.inspect(uri.toString()) } }.getOrNull()
+        selectedName = info?.displayName ?: "document"
+        archiveEntries = emptyList()
+        previewText = null
+        if (modeKey == "archive" && info != null) {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    when (info.resolvedFormat) {
+                        FileFormat.ZIP -> viewModel.fileInspector.openInputStream(uri.toString()).use {
+                            viewModel.archiveProcessor.inspectZip(it)
+                        }
+                        FileFormat.TAR -> viewModel.fileInspector.openInputStream(uri.toString()).use {
+                            viewModel.archiveProcessor.inspectTar(it)
+                        }
+                        else -> emptyList()
+                    }
+                }
+            }.onSuccess { archiveEntries = it }
+                .onFailure { errorMsg = it.message }
+        }
+    }
+
+    LaunchedEffect(initialUri) {
+        val parsed = initialUri?.let { runCatching { Uri.parse(it) }.getOrNull() }
+        if (parsed != null) {
+            selectedUri = parsed
+            inspectSelected(parsed)
+        }
+    }
 
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             selectedUri = uri
-            scope.launch {
-                val info = runCatching { viewModel.fileInspector.inspect(uri.toString()) }.getOrNull()
-                selectedName = info?.displayName ?: "document"
-                archiveEntries = emptyList()
-                previewText = null
-                if (modeKey == "archive" && info != null) {
-                    runCatching {
-                        withContext(Dispatchers.IO) {
-                            when (info.resolvedFormat) {
-                                FileFormat.ZIP -> viewModel.fileInspector.openInputStream(uri.toString()).use {
-                                    viewModel.archiveProcessor.inspectZip(it)
-                                }
-                                FileFormat.TAR -> viewModel.fileInspector.openInputStream(uri.toString()).use {
-                                    viewModel.archiveProcessor.inspectTar(it)
-                                }
-                                else -> emptyList()
-                            }
-                        }
-                    }.onSuccess { archiveEntries = it }
-                        .onFailure { errorMsg = it.message }
-                }
-            }
+            scope.launch { inspectSelected(uri) }
         }
     }
 
@@ -152,7 +179,7 @@ fun DocumentToolScreen(
             if (modeKey == "archive") {
                 item {
                     StatusBanner(
-                        message = "Protected against ZIP-Slip path traversal, oversized files, and ZIP bombs. Contents are shown before extraction.",
+                        message = "Protected against ZIP-Slip path traversal, oversized files, and ZIP bombs. Extracted files are saved to your chosen folder (or DocuSuite Documents).",
                         isError = false
                     )
                 }
@@ -166,6 +193,20 @@ fun DocumentToolScreen(
                     Icon(Icons.Rounded.UploadFile, contentDescription = null)
                     Spacer(modifier = Modifier.padding(horizontal = DocuSpacing.xs))
                     Text(selectedName ?: "Select File")
+                }
+            }
+
+            if (modeKey == "archive") {
+                item {
+                    OutlinedButton(
+                        onClick = { folderPicker.launch(null) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            if (destinationTreeUri == null) "Output Folder: DocuSuite Documents (Tap to Change)"
+                            else "Custom Output Folder Selected (Tap to Change)"
+                        )
+                    }
                 }
             }
 
@@ -197,19 +238,21 @@ fun DocumentToolScreen(
 
             item {
                 Button(
-                    enabled = selectedUri != null,
+                    enabled = selectedUri != null && !isProcessing,
                     onClick = {
                         val uri = selectedUri ?: return@Button
+                        isProcessing = true
                         errorMsg = null
                         statusMsg = null
                         previewText = null
                         scope.launch {
+                            val startMs = System.currentTimeMillis()
                             val jobId = UUID.randomUUID().toString()
                             val jobDir = viewModel.tempFileManager.createJobDir(jobId)
                             try {
-                                val info = viewModel.fileInspector.inspect(uri.toString())
-                                val baseName = FilenameSanitizer.stripExtension(info.displayName)
                                 val (resultMsg, resultPreview) = withContext(Dispatchers.IO) {
+                                    val info = viewModel.fileInspector.inspect(uri.toString())
+                                    val baseName = FilenameSanitizer.stripExtension(info.displayName)
                                     when (modeKey) {
                                         "office" -> {
                                             if (targetFormat == FileFormat.PDF) {
@@ -239,35 +282,89 @@ fun DocumentToolScreen(
                                             } else {
                                                 targetFormat.extension
                                             }
+                                            val outFmt = FileFormat.fromExtension(ext)
                                             val outFile = File(jobDir, "out.$ext")
                                             outFile.writeText(outputText, Charsets.UTF_8)
                                             val saved = viewModel.outputSaver.saveFile(
                                                 outFile,
                                                 FilenameSanitizer.buildOutputFileName("${baseName}_extracted", ext),
-                                                FileFormat.fromExtension(ext).mimeType
+                                                outFmt.mimeType
+                                            )
+                                            recordDocumentOutput(
+                                                viewModel,
+                                                info.displayName,
+                                                info.resolvedFormat.displayName,
+                                                outFmt,
+                                                saved.uri,
+                                                saved.fileName,
+                                                saved.sizeBytes,
+                                                startMs
                                             )
                                             "Saved ${saved.fileName} (${Formatters.formatBytes(saved.sizeBytes)})." to outputText.take(2500)
                                         }
                                         "archive" -> {
                                             val inputFile = viewModel.fileInspector.copyUriToTempFile(uri.toString(), File(jobDir, "archive"))
                                             val extractDir = File(jobDir, "extracted")
-                                            val count = when (info.resolvedFormat) {
+                                            val extractedFiles = when (info.resolvedFormat) {
                                                 FileFormat.ZIP -> inputFile.inputStream().use {
-                                                    viewModel.archiveProcessor.extractZipSafely(it, extractDir).size
+                                                    viewModel.archiveProcessor.extractZipSafely(it, extractDir)
                                                 }
                                                 FileFormat.TAR -> inputFile.inputStream().use {
-                                                    viewModel.archiveProcessor.extractTarSafely(it, extractDir).size
+                                                    viewModel.archiveProcessor.extractTarSafely(it, extractDir)
                                                 }
                                                 FileFormat.GZIP -> {
                                                     val out = File(extractDir, baseName.ifBlank { "decompressed" })
-                                                    inputFile.inputStream().use {
-                                                        viewModel.archiveProcessor.extractGzipSafely(it, out)
-                                                    }
-                                                    1
+                                                    listOf(
+                                                        inputFile.inputStream().use {
+                                                            viewModel.archiveProcessor.extractGzipSafely(it, out)
+                                                        }
+                                                    )
                                                 }
                                                 else -> throw AppException(com.docusuite.core.error.ErrorCode.UNSUPPORTED_FORMAT)
                                             }
-                                            "Safely extracted $count file(s) from ${info.displayName}." to null
+                                            // Persist EVERY extracted file BEFORE temp jobDir is cleaned up (fixes BUG-001)
+                                            var savedCount = 0
+                                            var totalBytes = 0L
+                                            var failedCount = 0
+                                            for (extracted in extractedFiles) {
+                                                if (!extracted.isFile || extracted.length() <= 0L) continue
+                                                val ext = FilenameSanitizer.extractExtension(extracted.name)
+                                                val outFmt = FileFormat.fromExtension(ext)
+                                                val safeTargetName = FilenameSanitizer.buildOutputFileName(
+                                                    "${baseName}_${FilenameSanitizer.stripExtension(extracted.name)}",
+                                                    ext
+                                                )
+                                                runCatching {
+                                                    val saved = viewModel.outputSaver.saveFile(
+                                                        tempOutput = extracted,
+                                                        desiredFileName = safeTargetName,
+                                                        mimeType = outFmt.mimeType,
+                                                        destinationTreeUri = destinationTreeUri
+                                                    )
+                                                    recordDocumentOutput(
+                                                        viewModel,
+                                                        info.displayName,
+                                                        info.resolvedFormat.displayName,
+                                                        outFmt,
+                                                        saved.uri,
+                                                        saved.fileName,
+                                                        saved.sizeBytes,
+                                                        startMs
+                                                    )
+                                                    savedCount++
+                                                    totalBytes += saved.sizeBytes
+                                                }.onFailure {
+                                                    failedCount++
+                                                }
+                                            }
+                                            if (savedCount == 0 && extractedFiles.isNotEmpty()) {
+                                                throw AppException(
+                                                    com.docusuite.core.error.ErrorCode.CONVERSION_FAILED,
+                                                    "Extracted files could not be saved (empty files or folder permission denied)."
+                                                )
+                                            }
+                                            val suffix = if (failedCount > 0) " ($failedCount skipped/failed)" else ""
+                                            "Saved $savedCount extracted file(s) (${Formatters.formatBytes(totalBytes)})$suffix." to null
                                         }
                                         else -> {
                                             val raw = viewModel.fileInspector.openInputStream(uri.toString())
@@ -303,6 +400,16 @@ fun DocumentToolScreen(
                                                 FilenameSanitizer.buildOutputFileName(baseName, targetFormat.extension),
                                                 targetFormat.mimeType
                                             )
+                                            recordDocumentOutput(
+                                                viewModel,
+                                                info.displayName,
+                                                info.resolvedFormat.displayName,
+                                                targetFormat,
+                                                saved.uri,
+                                                saved.fileName,
+                                                saved.sizeBytes,
+                                                startMs
+                                            )
                                             "Saved ${saved.fileName} (${Formatters.formatBytes(saved.sizeBytes)})." to null
                                         }
                                     }
@@ -315,6 +422,7 @@ fun DocumentToolScreen(
                                 errorMsg = t.message ?: "Operation failed."
                             } finally {
                                 viewModel.tempFileManager.deleteJobDir(jobId)
+                                isProcessing = false
                             }
                         }
                     },
@@ -359,5 +467,45 @@ fun DocumentToolScreen(
                 }
             }
         }
+    }
+}
+
+private suspend fun recordDocumentOutput(
+    viewModel: DocumentToolViewModel,
+    sourceName: String,
+    sourceFormat: String,
+    outFormat: FileFormat,
+    outputUri: String,
+    fileName: String,
+    sizeBytes: Long,
+    startMs: Long
+) {
+    val now = System.currentTimeMillis()
+    runCatching {
+        viewModel.fileRepository.upsertFile(
+            DocumentFile(
+                displayName = fileName,
+                mimeType = outFormat.mimeType,
+                extension = outFormat.extension,
+                fileSize = sizeBytes,
+                sourceUri = outputUri,
+                createdAt = now,
+                modifiedAt = now,
+                category = outFormat.category
+            )
+        )
+        viewModel.historyRepository.insert(
+            ConversionHistoryItem(
+                sourceFileName = sourceName,
+                sourceFormat = sourceFormat,
+                targetFormat = outFormat.displayName,
+                outputUri = outputUri,
+                outputFileName = fileName,
+                outputSizeBytes = sizeBytes,
+                status = ConversionStatus.SUCCESS,
+                durationMs = (now - startMs).coerceAtLeast(0L),
+                createdAt = now
+            )
+        )
     }
 }

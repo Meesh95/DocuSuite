@@ -72,8 +72,12 @@ import com.docusuite.domain.model.FileCategory
 import com.docusuite.domain.model.FileFormat
 import com.docusuite.domain.repository.ConversionHistoryRepository
 import com.docusuite.domain.repository.FileRepository
+import com.docusuite.domain.repository.SettingsRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 import javax.inject.Inject
@@ -102,13 +106,15 @@ class PdfToolViewModel @Inject constructor(
     val tempFileManager: TempFileManager,
     val outputSaver: OutputSaver,
     val fileRepository: FileRepository,
-    val historyRepository: ConversionHistoryRepository
+    val historyRepository: ConversionHistoryRepository,
+    val settingsRepository: SettingsRepository
 ) : ViewModel()
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PdfToolScreen(
     modeKey: String,
+    initialUri: String? = null,
     onBack: () -> Unit,
     viewModel: PdfToolViewModel = hiltViewModel()
 ) {
@@ -137,6 +143,26 @@ fun PdfToolScreen(
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var extractedTextPreview by remember { mutableStateOf<String?>(null) }
 
+    // Wire persisted DataStore defaults (fixes BUG-008)
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        runCatching { viewModel.settingsRepository.observeSettings().first() }.onSuccess { s ->
+            quality = s.defaultImageQuality.toFloat().coerceIn(10f, 100f)
+            compressionLevel = s.defaultPdfCompression
+        }
+    }
+
+    // Pre-populate file handed off from HomeScreen conversion sheet (fixes BUG-009)
+    androidx.compose.runtime.LaunchedEffect(initialUri) {
+        val parsed = initialUri?.let { runCatching { Uri.parse(it) }.getOrNull() } ?: return@LaunchedEffect
+        if (selectedUris.isEmpty()) {
+            selectedUris.add(parsed)
+            val info = runCatching { withContext(Dispatchers.IO) { viewModel.fileInspector.inspect(parsed.toString()) } }.getOrNull()
+            val name = info?.displayName ?: parsed.lastPathSegment ?: "document.pdf"
+            selectedNames.add(name)
+            outputBaseName = FilenameSanitizer.stripExtension(name) + "_${mode.routeKey}"
+        }
+    }
+
     val multiPick = mode == PdfToolMode.FROM_IMAGE || mode == PdfToolMode.MERGE
     val mimeTypes = if (mode == PdfToolMode.FROM_IMAGE) {
         arrayOf("image/jpeg", "image/png", "image/webp")
@@ -149,7 +175,7 @@ fun PdfToolScreen(
             scope.launch {
                 uris.forEach { uri ->
                     selectedUris.add(uri)
-                    val info = runCatching { viewModel.fileInspector.inspect(uri.toString()) }.getOrNull()
+                    val info = runCatching { withContext(Dispatchers.IO) { viewModel.fileInspector.inspect(uri.toString()) } }.getOrNull()
                     selectedNames.add(info?.displayName ?: uri.lastPathSegment ?: "file")
                 }
             }
@@ -162,7 +188,7 @@ fun PdfToolScreen(
                 selectedUris.clear()
                 selectedNames.clear()
                 selectedUris.add(uri)
-                val info = runCatching { viewModel.fileInspector.inspect(uri.toString()) }.getOrNull()
+                val info = runCatching { withContext(Dispatchers.IO) { viewModel.fileInspector.inspect(uri.toString()) } }.getOrNull()
                 val name = info?.displayName ?: "document.pdf"
                 selectedNames.add(name)
                 outputBaseName = FilenameSanitizer.stripExtension(name) + "_${mode.routeKey}"
@@ -436,8 +462,10 @@ fun PdfToolScreen(
                                             is ConversionResult.Success -> {
                                                 successMessage = "Saved ${res.outputs.size} file(s) (${Formatters.formatBytes(res.outputTotalBytes)}) in ${Formatters.formatDurationMs(res.durationMs)}."
                                                 if (mode == PdfToolMode.EXTRACT_TEXT) {
-                                                    val tmp = viewModel.fileInspector.copyUriToTempFile(res.primaryOutput.uri, File(jobDir, "preview.txt"))
-                                                    extractedTextPreview = tmp.readText(Charsets.UTF_8).take(4000)
+                                                    extractedTextPreview = withContext(Dispatchers.IO) {
+                                                        val tmp = viewModel.fileInspector.copyUriToTempFile(res.primaryOutput.uri, File(jobDir, "preview.txt"))
+                                                        tmp.readText(Charsets.UTF_8).take(4000)
+                                                    }
                                                 }
                                             }
                                             is ConversionResult.Failure -> errorMessage = res.error.userMessage
@@ -446,37 +474,47 @@ fun PdfToolScreen(
                                     PdfToolMode.MERGE -> {
                                         progressFraction = null
                                         progressMessage = "Merging ${selectedUris.size} PDFs..."
-                                        val inputs = selectedUris.mapIndexed { i, uri ->
-                                            viewModel.fileInspector.copyUriToTempFile(uri.toString(), File(jobDir, "in_$i.pdf"))
+                                        val saved = withContext(Dispatchers.IO) {
+                                            val inputs = selectedUris.mapIndexed { i, uri ->
+                                                viewModel.fileInspector.copyUriToTempFile(uri.toString(), File(jobDir, "in_$i.pdf"))
+                                            }
+                                            val outTmp = File(jobDir, "merged.pdf")
+                                            viewModel.pdfEngine.mergePdfs(inputs, outTmp)
+                                            viewModel.outputSaver.saveFile(
+                                                outTmp,
+                                                FilenameSanitizer.buildOutputFileName(outputBaseName, "pdf"),
+                                                FileFormat.PDF.mimeType
+                                            )
                                         }
-                                        val outTmp = File(jobDir, "merged.pdf")
-                                        viewModel.pdfEngine.mergePdfs(inputs, outTmp)
-                                        val saved = viewModel.outputSaver.saveFile(
-                                            outTmp,
-                                            FilenameSanitizer.buildOutputFileName(outputBaseName, "pdf"),
-                                            FileFormat.PDF.mimeType
-                                        )
                                         recordToolkitSuccess(viewModel, selectedNames.firstOrNull() ?: "PDFs", "PDF", saved.uri, saved.fileName, saved.sizeBytes, startMs)
                                         successMessage = "Merged into ${saved.fileName} (${Formatters.formatBytes(saved.sizeBytes)})."
                                     }
                                     PdfToolMode.SPLIT -> {
                                         progressFraction = null
                                         progressMessage = "Splitting PDF..."
-                                        val input = viewModel.fileInspector.copyUriToTempFile(selectedUris.first().toString(), File(jobDir, "src.pdf"))
                                         if (pageRange.isBlank()) {
-                                            val parts = viewModel.pdfEngine.splitEveryPage(input, File(jobDir, "parts"), outputBaseName)
-                                            parts.forEach { part ->
-                                                viewModel.outputSaver.saveFile(part, part.name, FileFormat.PDF.mimeType)
+                                            val savedParts = withContext(Dispatchers.IO) {
+                                                val input = viewModel.fileInspector.copyUriToTempFile(selectedUris.first().toString(), File(jobDir, "src.pdf"))
+                                                val parts = viewModel.pdfEngine.splitEveryPage(input, File(jobDir, "parts"), outputBaseName)
+                                                parts.map { part ->
+                                                    viewModel.outputSaver.saveFile(part, part.name, FileFormat.PDF.mimeType)
+                                                }
                                             }
-                                            successMessage = "Saved ${parts.size} individual PDF page files."
+                                            savedParts.forEach { saved ->
+                                                recordToolkitSuccess(viewModel, selectedNames.firstOrNull() ?: "PDF", "PDF", saved.uri, saved.fileName, saved.sizeBytes, startMs)
+                                            }
+                                            successMessage = "Saved ${savedParts.size} individual PDF page files."
                                         } else {
-                                            val outTmp = File(jobDir, "split.pdf")
-                                            viewModel.pdfEngine.splitPdf(input, pageRange, outTmp)
-                                            val saved = viewModel.outputSaver.saveFile(
-                                                outTmp,
-                                                FilenameSanitizer.buildOutputFileName(outputBaseName, "pdf"),
-                                                FileFormat.PDF.mimeType
-                                            )
+                                            val saved = withContext(Dispatchers.IO) {
+                                                val input = viewModel.fileInspector.copyUriToTempFile(selectedUris.first().toString(), File(jobDir, "src.pdf"))
+                                                val outTmp = File(jobDir, "split.pdf")
+                                                viewModel.pdfEngine.splitPdf(input, pageRange, outTmp)
+                                                viewModel.outputSaver.saveFile(
+                                                    outTmp,
+                                                    FilenameSanitizer.buildOutputFileName(outputBaseName, "pdf"),
+                                                    FileFormat.PDF.mimeType
+                                                )
+                                            }
                                             recordToolkitSuccess(viewModel, selectedNames.firstOrNull() ?: "PDF", "PDF", saved.uri, saved.fileName, saved.sizeBytes, startMs)
                                             successMessage = "Saved ${saved.fileName} (${Formatters.formatBytes(saved.sizeBytes)})."
                                         }
@@ -484,64 +522,75 @@ fun PdfToolScreen(
                                     PdfToolMode.COMPRESS -> {
                                         progressFraction = null
                                         progressMessage = "Compressing PDF..."
-                                        val input = viewModel.fileInspector.copyUriToTempFile(selectedUris.first().toString(), File(jobDir, "src.pdf"))
-                                        val outTmp = File(jobDir, "compressed.pdf")
-                                        val (orig, result) = viewModel.pdfEngine.compressPdf(input, outTmp, compressionLevel)
-                                        val saved = viewModel.outputSaver.saveFile(
-                                            outTmp,
-                                            FilenameSanitizer.buildOutputFileName(outputBaseName, "pdf"),
-                                            FileFormat.PDF.mimeType
-                                        )
+                                        val (orig, result, saved) = withContext(Dispatchers.IO) {
+                                            val input = viewModel.fileInspector.copyUriToTempFile(selectedUris.first().toString(), File(jobDir, "src.pdf"))
+                                            val outTmp = File(jobDir, "compressed.pdf")
+                                            val (o, r) = viewModel.pdfEngine.compressPdf(input, outTmp, compressionLevel)
+                                            val s = viewModel.outputSaver.saveFile(
+                                                outTmp,
+                                                FilenameSanitizer.buildOutputFileName(outputBaseName, "pdf"),
+                                                FileFormat.PDF.mimeType
+                                            )
+                                            Triple(o, r, s)
+                                        }
                                         recordToolkitSuccess(viewModel, selectedNames.firstOrNull() ?: "PDF", "PDF", saved.uri, saved.fileName, saved.sizeBytes, startMs)
                                         successMessage = "${Formatters.formatBytes(orig)} → ${Formatters.formatBytes(result)} (${Formatters.formatSizeChangeSummary(orig, result)})."
                                     }
                                     PdfToolMode.ORGANIZE -> {
                                         progressFraction = null
                                         progressMessage = "Updating pages..."
-                                        val input = viewModel.fileInspector.copyUriToTempFile(selectedUris.first().toString(), File(jobDir, "src.pdf"))
-                                        val meta = viewModel.pdfEngine.inspectMetadata(input)
-                                        val order = Formatters.parsePageSelection(pageRange, meta.pageCount)
-                                        val rotMap = order.associateWith { rotateDegrees }
-                                        val outTmp = File(jobDir, "organized.pdf")
-                                        viewModel.pdfEngine.organizePdf(input, outTmp, order, rotMap)
-                                        val saved = viewModel.outputSaver.saveFile(
-                                            outTmp,
-                                            FilenameSanitizer.buildOutputFileName(outputBaseName, "pdf"),
-                                            FileFormat.PDF.mimeType
-                                        )
+                                        val (pageCount, saved) = withContext(Dispatchers.IO) {
+                                            val input = viewModel.fileInspector.copyUriToTempFile(selectedUris.first().toString(), File(jobDir, "src.pdf"))
+                                            val meta = viewModel.pdfEngine.inspectMetadata(input)
+                                            val order = Formatters.parsePageSelection(pageRange, meta.pageCount)
+                                            val rotMap = order.associateWith { rotateDegrees }
+                                            val outTmp = File(jobDir, "organized.pdf")
+                                            viewModel.pdfEngine.organizePdf(input, outTmp, order, rotMap)
+                                            val s = viewModel.outputSaver.saveFile(
+                                                outTmp,
+                                                FilenameSanitizer.buildOutputFileName(outputBaseName, "pdf"),
+                                                FileFormat.PDF.mimeType
+                                            )
+                                            order.size to s
+                                        }
                                         recordToolkitSuccess(viewModel, selectedNames.firstOrNull() ?: "PDF", "PDF", saved.uri, saved.fileName, saved.sizeBytes, startMs)
-                                        successMessage = "Saved ${saved.fileName} (${order.size} page(s), rotated $rotateDegrees°)."
+                                        successMessage = "Saved ${saved.fileName} ($pageCount page(s), rotated $rotateDegrees°)."
                                     }
                                     PdfToolMode.WATERMARK -> {
                                         progressFraction = null
                                         progressMessage = "Applying watermark/numbers..."
-                                        val input = viewModel.fileInspector.copyUriToTempFile(selectedUris.first().toString(), File(jobDir, "src.pdf"))
-                                        val outTmp = File(jobDir, "marked.pdf")
-                                        viewModel.pdfEngine.addWatermarkAndPageNumbers(input, outTmp, watermarkText, addPageNumbers)
-                                        val saved = viewModel.outputSaver.saveFile(
-                                            outTmp,
-                                            FilenameSanitizer.buildOutputFileName(outputBaseName, "pdf"),
-                                            FileFormat.PDF.mimeType
-                                        )
+                                        val saved = withContext(Dispatchers.IO) {
+                                            val input = viewModel.fileInspector.copyUriToTempFile(selectedUris.first().toString(), File(jobDir, "src.pdf"))
+                                            val outTmp = File(jobDir, "marked.pdf")
+                                            viewModel.pdfEngine.addWatermarkAndPageNumbers(input, outTmp, watermarkText, addPageNumbers)
+                                            viewModel.outputSaver.saveFile(
+                                                outTmp,
+                                                FilenameSanitizer.buildOutputFileName(outputBaseName, "pdf"),
+                                                FileFormat.PDF.mimeType
+                                            )
+                                        }
                                         recordToolkitSuccess(viewModel, selectedNames.firstOrNull() ?: "PDF", "PDF", saved.uri, saved.fileName, saved.sizeBytes, startMs)
                                         successMessage = "Saved ${saved.fileName} (${Formatters.formatBytes(saved.sizeBytes)})."
                                     }
                                     PdfToolMode.SECURITY -> {
                                         progressFraction = null
                                         progressMessage = if (unlockMode) "Unlocking PDF..." else "Encrypting PDF..."
-                                        val input = viewModel.fileInspector.copyUriToTempFile(selectedUris.first().toString(), File(jobDir, "src.pdf"))
-                                        val outTmp = File(jobDir, "sec.pdf")
-                                        if (unlockMode) {
-                                            viewModel.pdfEngine.unlockPdf(input, outTmp, password)
-                                        } else {
-                                            viewModel.pdfEngine.encryptPdf(input, outTmp, password)
-                                        }
+                                        val pwd = password
                                         password = "" // Clear transient password from UI state immediately
-                                        val saved = viewModel.outputSaver.saveFile(
-                                            outTmp,
-                                            FilenameSanitizer.buildOutputFileName(outputBaseName, "pdf"),
-                                            FileFormat.PDF.mimeType
-                                        )
+                                        val saved = withContext(Dispatchers.IO) {
+                                            val input = viewModel.fileInspector.copyUriToTempFile(selectedUris.first().toString(), File(jobDir, "src.pdf"))
+                                            val outTmp = File(jobDir, "sec.pdf")
+                                            if (unlockMode) {
+                                                viewModel.pdfEngine.unlockPdf(input, outTmp, pwd)
+                                            } else {
+                                                viewModel.pdfEngine.encryptPdf(input, outTmp, pwd)
+                                            }
+                                            viewModel.outputSaver.saveFile(
+                                                outTmp,
+                                                FilenameSanitizer.buildOutputFileName(outputBaseName, "pdf"),
+                                                FileFormat.PDF.mimeType
+                                            )
+                                        }
                                         recordToolkitSuccess(viewModel, selectedNames.firstOrNull() ?: "PDF", "PDF", saved.uri, saved.fileName, saved.sizeBytes, startMs)
                                         successMessage = if (unlockMode) "Unlocked and saved ${saved.fileName}." else "Password-protected and saved ${saved.fileName}."
                                     }

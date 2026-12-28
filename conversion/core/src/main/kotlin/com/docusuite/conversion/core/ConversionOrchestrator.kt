@@ -72,6 +72,19 @@ class ConversionOrchestrator @Inject constructor(
             for (uri in request.sourceUris) {
                 val info = fileInspector.inspect(uri)
                 totalInputBytes += info.sizeBytes
+                if (info.resolvedFormat != FileFormat.UNKNOWN && info.resolvedFormat != request.sourceFormat) {
+                    val compatible = isFormatFamilyCompatible(info.resolvedFormat, request.sourceFormat)
+                    if (!compatible) {
+                        return@withContext recordFailure(
+                            request,
+                            AppError(
+                                ErrorCode.INVALID_FILE,
+                                userMessage = "File '${info.displayName}' appears to be ${info.resolvedFormat.displayName} (detected from file content), not ${request.sourceFormat.displayName}."
+                            ),
+                            startMs
+                        )
+                    }
+                }
             }
 
             val engine = registry.findEngine(request.sourceFormat, request.targetFormat)
@@ -169,5 +182,14 @@ class ConversionOrchestrator @Inject constructor(
             )
         }
         return ConversionResult.Failure(request.jobId, error, duration)
+    }
+
+    private fun isFormatFamilyCompatible(detected: FileFormat, declared: FileFormat): Boolean {
+        val rasterImages = setOf(
+            FileFormat.JPG, FileFormat.PNG, FileFormat.WEBP, FileFormat.BMP, FileFormat.GIF, FileFormat.HEIC, FileFormat.TIFF
+        )
+        val plainTexts = setOf(FileFormat.TXT, FileFormat.MARKDOWN, FileFormat.HTML, FileFormat.CSV)
+        return (detected in rasterImages && declared in rasterImages) ||
+            (detected in plainTexts && declared in plainTexts)
     }
 }

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <external-files-path
+        name="docusuite_docs"
+        path="Documents/DocuSuite/" />
+    <files-path
+        name="docusuite_internal"
+        path="DocuSuite/" />
+    <cache-path
+        name="docusuite_cache"
+        path="docusuite_tmp/" />
+</paths>

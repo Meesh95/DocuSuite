@@ -24,6 +24,7 @@ dependencies {
     implementation(project(":conversion:office"))
     implementation(project(":conversion:archive"))
     implementation(project(":conversion:image"))
+    implementation(project(":conversion:pdf"))
     implementation(libs.androidx.exifinterface)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.hilt.navigation.compose)

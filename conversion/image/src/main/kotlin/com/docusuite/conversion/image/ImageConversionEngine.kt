@@ -180,9 +180,50 @@ class ImageConversionEngine(
                     if (!ok) throw AppException(ErrorCode.CONVERSION_FAILED, "Failed to encode image.")
                 }
             }
+            // Restore safe metadata tags when user opted to keep EXIF (BUG-007)
+            if (!options.stripMetadata && targetFormat == FileFormat.JPG) {
+                copySafeExifTags(inputFile, outputFile)
+            }
         } finally {
             if (working !== decoded && !working.isRecycled) working.recycle()
             if (!decoded.isRecycled) decoded.recycle()
+        }
+    }
+
+    private fun copySafeExifTags(source: File, target: File) {
+        runCatching {
+            val src = ExifInterface(source.absolutePath)
+            val dst = ExifInterface(target.absolutePath)
+            val tags = listOf(
+                ExifInterface.TAG_MAKE,
+                ExifInterface.TAG_MODEL,
+                ExifInterface.TAG_DATETIME,
+                ExifInterface.TAG_DATETIME_ORIGINAL,
+                ExifInterface.TAG_DATETIME_DIGITIZED,
+                ExifInterface.TAG_FLASH,
+                ExifInterface.TAG_FOCAL_LENGTH,
+                ExifInterface.TAG_F_NUMBER,
+                ExifInterface.TAG_EXPOSURE_TIME,
+                ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY,
+                ExifInterface.TAG_WHITE_BALANCE,
+                ExifInterface.TAG_GPS_LATITUDE,
+                ExifInterface.TAG_GPS_LATITUDE_REF,
+                ExifInterface.TAG_GPS_LONGITUDE,
+                ExifInterface.TAG_GPS_LONGITUDE_REF,
+                ExifInterface.TAG_GPS_ALTITUDE,
+                ExifInterface.TAG_GPS_ALTITUDE_REF,
+                ExifInterface.TAG_ARTIST,
+                ExifInterface.TAG_COPYRIGHT,
+                ExifInterface.TAG_IMAGE_DESCRIPTION,
+                ExifInterface.TAG_SOFTWARE
+            )
+            for (tag in tags) {
+                val value = src.getAttribute(tag)
+                if (!value.isNullOrBlank()) dst.setAttribute(tag, value)
+            }
+            // Orientation was already applied into pixels; keep NORMAL to prevent double rotation
+            dst.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
+            dst.saveAttributes()
         }
     }
 

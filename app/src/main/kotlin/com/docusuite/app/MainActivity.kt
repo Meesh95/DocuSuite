@@ -30,6 +30,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -37,6 +38,8 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import android.app.LocaleManager
+import android.os.LocaleList
 import com.docusuite.core.design.components.PrivacyConfirmationDialog
 import com.docusuite.core.design.theme.DocuSuiteTheme
 import com.docusuite.domain.model.UserSettings
@@ -52,29 +55,36 @@ import com.docusuite.feature.settings.SettingsScreen
 import com.docusuite.feature.tools.ToolsScreen
 import com.docusuite.feature.utilities.UtilitiesScreen
 import dagger.hilt.android.AndroidEntryPoint
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
-import java.net.URLDecoder
-import java.net.URLEncoder
 import javax.inject.Inject
+
+private const val KEY_INCOMING_URI = "incoming_external_uri"
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
 
     @Inject lateinit var settingsRepository: SettingsRepository
-    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var incomingExternalUri by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
-        incomingExternalUri = extractIncomingUri(intent)
+        incomingExternalUri = savedInstanceState?.getString(KEY_INCOMING_URI) ?: extractIncomingUri(intent)
         enableEdgeToEdge()
         setContent {
             val settings by settingsRepository.observeSettings()
                 .collectAsStateWithLifecycle(initialValue = UserSettings())
+
+            // Sync persisted language choice on Android 13+ (fixes BUG-008)
+            LaunchedEffect(settings.applicationLanguage) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    val lm = getSystemService(LocaleManager::class.java)
+                    val desired = LocaleList.forLanguageTags(settings.applicationLanguage)
+                    if (lm != null && lm.applicationLocales != desired) {
+                        lm.applicationLocales = desired
+                    }
+                }
+            }
 
             DocuSuiteTheme(themeMode = settings.themeMode) {
                 DocuSuiteAppShell(
@@ -82,13 +92,18 @@ class MainActivity : ComponentActivity() {
                     externalFileUri = incomingExternalUri,
                     onConsumeExternalFileUri = { incomingExternalUri = null },
                     onDismissOnboarding = {
-                        appScope.launch {
+                        lifecycleScope.launch {
                             settingsRepository.updateSettings { it.copy(onboardingCompleted = true) }
                         }
                     }
                 )
             }
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(KEY_INCOMING_URI, incomingExternalUri)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -140,7 +155,7 @@ private fun DocuSuiteAppShell(
 
     LaunchedEffect(externalFileUri) {
         if (!externalFileUri.isNullOrBlank()) {
-            val encoded = URLEncoder.encode(externalFileUri, "UTF-8")
+            val encoded = Uri.encode(externalFileUri)
             navController.navigate("files/viewer?uri=$encoded") {
                 launchSingleTop = true
             }
@@ -209,7 +224,7 @@ private fun DocuSuiteAppShell(
                             if (uri.isNullOrBlank()) {
                                 navController.navigate("files/viewer")
                             } else {
-                                val encoded = URLEncoder.encode(uri, "UTF-8")
+                                val encoded = Uri.encode(uri)
                                 navController.navigate("files/viewer?uri=$encoded")
                             }
                         }
@@ -219,18 +234,17 @@ private fun DocuSuiteAppShell(
                     SettingsScreen(appVersionName = BuildConfig.VERSION_NAME)
                 }
 
+                val optionalUriArg = navArgument("uri") {
+                    type = NavType.StringType
+                    nullable = true
+                    defaultValue = null
+                }
+
                 composable(
                     route = "files/viewer?uri={uri}",
-                    arguments = listOf(
-                        navArgument("uri") {
-                            type = NavType.StringType
-                            nullable = true
-                            defaultValue = null
-                        }
-                    )
+                    arguments = listOf(optionalUriArg)
                 ) { entry ->
-                    val raw = entry.arguments?.getString("uri")
-                    val decoded = raw?.let { runCatching { URLDecoder.decode(it, "UTF-8") }.getOrDefault(it) }
+                    val decoded = entry.arguments?.getString("uri")?.let { Uri.decode(it) }
                     FileViewerScreen(
                         initialUri = decoded,
                         onBack = { navController.popBackStack() }
@@ -238,29 +252,32 @@ private fun DocuSuiteAppShell(
                 }
 
                 composable(
-                    route = "pdf/{mode}",
-                    arguments = listOf(navArgument("mode") { type = NavType.StringType })
+                    route = "pdf/{mode}?uri={uri}",
+                    arguments = listOf(navArgument("mode") { type = NavType.StringType }, optionalUriArg)
                 ) { entry ->
                     PdfToolScreen(
                         modeKey = entry.arguments?.getString("mode") ?: "to_image",
+                        initialUri = entry.arguments?.getString("uri")?.let { Uri.decode(it) },
                         onBack = { navController.popBackStack() }
                     )
                 }
                 composable(
-                    route = "image/{mode}",
-                    arguments = listOf(navArgument("mode") { type = NavType.StringType })
+                    route = "image/{mode}?uri={uri}",
+                    arguments = listOf(navArgument("mode") { type = NavType.StringType }, optionalUriArg)
                 ) { entry ->
                     ImageToolScreen(
                         modeKey = entry.arguments?.getString("mode") ?: "convert",
+                        initialUri = entry.arguments?.getString("uri")?.let { Uri.decode(it) },
                         onBack = { navController.popBackStack() }
                     )
                 }
                 composable(
-                    route = "document/{mode}",
-                    arguments = listOf(navArgument("mode") { type = NavType.StringType })
+                    route = "document/{mode}?uri={uri}",
+                    arguments = listOf(navArgument("mode") { type = NavType.StringType }, optionalUriArg)
                 ) { entry ->
                     DocumentToolScreen(
                         modeKey = entry.arguments?.getString("mode") ?: "text",
+                        initialUri = entry.arguments?.getString("uri")?.let { Uri.decode(it) },
                         onBack = { navController.popBackStack() }
                     )
                 }

@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.UploadFile
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -51,11 +52,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -73,6 +77,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.exifinterface.media.ExifInterface
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -80,11 +85,15 @@ import androidx.lifecycle.ViewModel
 import com.docusuite.conversion.archive.ArchiveEntryInfo
 import com.docusuite.conversion.archive.ArchiveProcessor
 import com.docusuite.conversion.office.OfficeDocumentExtractor
+import com.docusuite.conversion.pdf.PdfConversionEngine
 import com.docusuite.core.common.Formatters
 import com.docusuite.core.design.components.EmptyStateCard
 import com.docusuite.core.design.components.StatusBanner
 import com.docusuite.core.design.theme.DocuSpacing
+import com.docusuite.core.error.AppException
+import com.docusuite.core.error.ErrorCode
 import com.docusuite.core.file.InspectedFile
+import com.docusuite.core.file.OutputSaver
 import com.docusuite.core.file.SafFileInspector
 import com.docusuite.core.file.TempFileManager
 import com.docusuite.domain.model.FileFormat
@@ -102,6 +111,7 @@ private sealed interface ViewerContent {
     data object Idle : ViewerContent
     data object Loading : ViewerContent
     data class PdfDoc(val file: File, val pageCount: Int, val info: InspectedFile) : ViewerContent
+    data class PdfPasswordRequired(val info: InspectedFile, val errorHint: String? = null) : ViewerContent
     data class ImageDoc(val bitmap: Bitmap, val info: InspectedFile) : ViewerContent
     data class TextDoc(val text: String, val truncated: Boolean, val info: InspectedFile, val label: String) : ViewerContent
     data class ArchiveDoc(val entries: List<ArchiveEntryInfo>, val info: InspectedFile) : ViewerContent
@@ -112,14 +122,16 @@ private sealed interface ViewerContent {
 @HiltViewModel
 class FileViewerViewModel @Inject constructor(
     val fileInspector: SafFileInspector,
-    val tempFileManager: TempFileManager
+    val tempFileManager: TempFileManager,
+    val outputSaver: OutputSaver,
+    val pdfEngine: PdfConversionEngine
 ) : ViewModel() {
     val officeExtractor = OfficeDocumentExtractor()
     val archiveProcessor = ArchiveProcessor()
 }
 
 /**
- * Universal offline in-app file reader supporting PDF, images, text/code/CSV/MD/HTML,
+ * Universal offline in-app file reader supporting PDF (with password prompt), images, text/code/CSV/MD/HTML,
  * DOCX/XLSX/PPTX offline extraction, ZIP/TAR inspection, and safe metadata fallback.
  * Uses Android Storage Access Framework (no MANAGE_EXTERNAL_STORAGE required — Play Store safe).
  */
@@ -133,9 +145,20 @@ fun FileViewerScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var activeUri by remember(initialUri) { mutableStateOf(initialUri) }
+    var activePassword by remember(initialUri) { mutableStateOf<String?>(null) }
+    var reloadNonce by remember { mutableIntStateOf(0) }
     var content by remember { mutableStateOf<ViewerContent>(ViewerContent.Idle) }
     var currentJobDir by remember { mutableStateOf<String?>(null) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
+    var passwordInput by remember { mutableStateOf("") }
+
+    // Recycle active viewer bitmap and delete temp job dir when leaving FileViewerScreen (fixes BUG-006)
+    DisposableEffect(Unit) {
+        onDispose {
+            (content as? ViewerContent.ImageDoc)?.bitmap?.let { if (!it.isRecycled) it.recycle() }
+            currentJobDir?.let { viewModel.tempFileManager.deleteJobDir(it) }
+        }
+    }
 
     val openLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -145,13 +168,17 @@ fun FileViewerScreen(
                     Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
             }
+            activePassword = null
+            passwordInput = ""
             activeUri = uri.toString()
         }
     }
 
-    LaunchedEffect(activeUri) {
+    LaunchedEffect(activeUri, reloadNonce) {
         val target = activeUri ?: return@LaunchedEffect
+        val prevImage = (content as? ViewerContent.ImageDoc)?.bitmap
         content = ViewerContent.Loading
+        prevImage?.let { if (!it.isRecycled) it.recycle() }
         statusBanner = null
         currentJobDir?.let { viewModel.tempFileManager.deleteJobDir(it) }
         val jobId = "viewer_${UUID.randomUUID()}"
@@ -164,10 +191,23 @@ fun FileViewerScreen(
                 when (info.resolvedFormat) {
                     FileFormat.PDF -> {
                         val localPdf = viewModel.fileInspector.copyUriToTempFile(target, File(jobDir, "view.pdf"))
-                        val count = ParcelFileDescriptor.open(localPdf, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
-                            PdfRenderer(fd).use { it.pageCount }
+                        try {
+                            val readable = viewModel.pdfEngine.prepareReadablePdfForRenderer(localPdf, jobDir, activePassword)
+                            val count = ParcelFileDescriptor.open(readable, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
+                                PdfRenderer(fd).use { it.pageCount }
+                            }
+                            ViewerContent.PdfDoc(readable, count, info)
+                        } catch (se: SecurityException) {
+                            ViewerContent.PdfPasswordRequired(info)
+                        } catch (ae: AppException) {
+                            if (ae.error.code == ErrorCode.INVALID_PASSWORD) {
+                                ViewerContent.PdfPasswordRequired(info, "Incorrect password. Please try again.")
+                            } else if (ae.error.code == ErrorCode.PASSWORD_REQUIRED) {
+                                ViewerContent.PdfPasswordRequired(info)
+                            } else {
+                                throw ae
+                            }
                         }
-                        ViewerContent.PdfDoc(localPdf, count, info)
                     }
                     FileFormat.JPG, FileFormat.PNG, FileFormat.WEBP, FileFormat.BMP, FileFormat.GIF, FileFormat.HEIC -> {
                         val localImg = viewModel.fileInspector.copyUriToTempFile(target, File(jobDir, "view_img"))
@@ -253,6 +293,7 @@ fun FileViewerScreen(
 
     val topTitle = when (val c = content) {
         is ViewerContent.PdfDoc -> c.info.displayName
+        is ViewerContent.PdfPasswordRequired -> c.info.displayName
         is ViewerContent.ImageDoc -> c.info.displayName
         is ViewerContent.TextDoc -> c.info.displayName
         is ViewerContent.ArchiveDoc -> c.info.displayName
@@ -276,11 +317,12 @@ fun FileViewerScreen(
                     if (activeUri != null) {
                         IconButton(onClick = {
                             runCatching {
-                                val uri = Uri.parse(activeUri!!)
-                                val mime = context.contentResolver.getType(uri) ?: "*/*"
+                                val shareUri = viewModel.outputSaver.toShareableUri(activeUri!!)
+                                val mime = context.contentResolver.getType(shareUri) ?: "*/*"
                                 val share = Intent(Intent.ACTION_SEND).apply {
                                     type = mime
-                                    putExtra(Intent.EXTRA_STREAM, uri)
+                                    putExtra(Intent.EXTRA_STREAM, shareUri)
+                                    clipData = ClipData.newRawUri(topTitle, shareUri)
                                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                 }
                                 context.startActivity(Intent.createChooser(share, "Share file"))
@@ -335,6 +377,38 @@ fun FileViewerScreen(
                         }
                     }
                 }
+                is ViewerContent.PdfPasswordRequired -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(DocuSpacing.lg),
+                        verticalArrangement = Arrangement.spacedBy(DocuSpacing.md)
+                    ) {
+                        StatusBanner(
+                            message = c.errorHint ?: "This PDF is password-protected. Enter the password to view it locally.",
+                            isError = c.errorHint != null
+                        )
+                        OutlinedTextField(
+                            value = passwordInput,
+                            onValueChange = { passwordInput = it },
+                            label = { Text("PDF Password") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Button(
+                            enabled = passwordInput.isNotEmpty(),
+                            onClick = {
+                                activePassword = passwordInput
+                                passwordInput = ""
+                                reloadNonce++
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Unlock & View")
+                        }
+                    }
+                }
                 is ViewerContent.Error -> {
                     Column(modifier = Modifier.padding(DocuSpacing.lg), verticalArrangement = Arrangement.spacedBy(DocuSpacing.md)) {
                         StatusBanner(message = c.message, isError = true)
@@ -358,7 +432,7 @@ fun FileViewerScreen(
                     doc = c,
                     onOpenExternal = {
                         runCatching {
-                            val uri = Uri.parse(c.info.uri)
+                            val uri = viewModel.outputSaver.toShareableUri(c.info.uri)
                             val intent = Intent(Intent.ACTION_VIEW).apply {
                                 setDataAndType(uri, c.info.declaredMimeType)
                                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
